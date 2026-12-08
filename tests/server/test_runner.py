@@ -6,7 +6,9 @@ commands are replaced by fakes.
 
 import asyncio
 import datetime
+import gc
 import threading
+import weakref
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
@@ -20,7 +22,7 @@ from robot.utils import ErrorDetails
 from jsonrpcpeer import JsonRpcResponseError
 from robot_jsonrpcremote_protocol import RunKeywordError, RunKeywordErrorMode
 from robot_jsonrpcremote_server import _runner
-from robot_jsonrpcremote_server._runner import RobotRemoteContext, _run_keyword_error
+from robot_jsonrpcremote_server._runner import KeywordFailedError, RobotRemoteContext, _run_keyword_error
 
 
 class _FakeRobot:
@@ -100,6 +102,38 @@ async def test_submission_after_stop_fails_at_once(context: RobotRemoteContext, 
     with pytest.raises(JsonRpcResponseError, match=r"^RPC Error -32002: server is shutting down$"):
         await asyncio.wait_for(context.finalize_library("token"), 1)
     assert robot.calls == []
+
+
+class _Kept:
+    """A value that a session keeps."""
+
+
+async def test_a_failed_command_holds_none_of_its_values(
+    context: RobotRemoteContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = [_Kept()]
+    gone = weakref.ref(kept[0])
+
+    def fail(*args: Any) -> None:
+        # The value is in a local variable of the frame that fails, as the arguments of a keyword are.
+        value = kept.pop()
+        try:
+            raise ValueError(f"inner failure with {value!r}")
+        except ValueError:
+            raise KeywordFailedError(RunKeywordError(message="fails")) from None
+
+    monkeypatch.setattr(_runner, "_robot_run_keyword", fail)
+    gc.disable()
+    try:
+        with pytest.raises(KeywordFailedError) as failure:
+            await asyncio.wait_for(context.run_keyword("token", "Failing", [], {}), 5)
+        # The error is still alive here, as it is in the cycle with its future in the server.
+        alive = gone() is not None
+    finally:
+        gc.enable()
+
+    assert failure.value.error.message == "fails"
+    assert not alive
 
 
 class _Subscriber:

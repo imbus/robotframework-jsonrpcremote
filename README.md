@@ -13,6 +13,7 @@ A modern alternative to Robot Framework's [Remote library](https://robotframewor
 *   **Both directions:** log messages of a remote keyword reach the Robot Framework log while the keyword runs.
 *   **Transports:** TCP; a pipe or stdio, where the client starts the server for a session and stops it again; named pipes and Unix domain sockets to a server on the same machine; WebSockets and Streamable HTTP; encryption with TLS.
 *   **Almost any library, remote:** the server `robot-jsonrpcremote-server` makes Robot Framework libraries remote without code changes. Robot Framework itself imports and runs them, with its argument conversion and custom converters.
+*   **Objects that stay on the server:** a keyword can return an object that cannot travel as a value, such as an element of a user interface, an open connection or an object that holds a lock. The suite gets a remote object for it and passes it back to the keywords of the library, which get the object itself; the server keeps the object as long as the suite can reach it.
 *   **Several libraries on one server**, which a suite imports by name.
 *   **Library arguments from the suite**, converted on the server.
 *   **Sessions** per test, suite or run, **detection of lost connections** and **connect retry**.

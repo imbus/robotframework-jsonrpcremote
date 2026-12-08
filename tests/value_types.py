@@ -1,9 +1,10 @@
 """Types for the tests of the value format, in a module of their own, so that their names are ``value_types.*``."""
 
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, IntEnum
-from typing import NamedTuple
+from typing import Any, ClassVar, NamedTuple
 
 
 @dataclass
@@ -59,3 +60,112 @@ class Widget:
 
     def __hash__(self) -> int:
         return hash(self.name)
+
+
+class Cart:
+    """An object that pickle cannot copy, since it holds a lock."""
+
+    def __init__(self, *items: str) -> None:
+        self.lock = threading.Lock()
+        self.items = list(items)
+
+    def __repr__(self) -> str:
+        return f"<Cart with {len(self.items)} items>"
+
+
+class BadRepr(Cart):
+    """A cart whose ``repr()`` fails."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError("no repr")
+
+
+class SlottedCart:
+    """An object that pickle cannot copy and that allows no weak references; counts how many were deleted."""
+
+    __slots__ = ("lock",)
+    deleted: ClassVar[int] = 0
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+
+    def __del__(self) -> None:
+        SlottedCart.deleted += 1
+
+
+class Notebook:
+    """An object of a plain class that pickle can copy."""
+
+    def __init__(self, title: str = "notes") -> None:
+        self.title = title
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Notebook) and type(other) is type(self) and other.title == self.title
+
+    def __hash__(self) -> int:
+        return hash(self.title)
+
+
+@dataclass
+class Holder:
+    item: Any
+
+
+class ThreadBound:
+    """An object that works only in the thread that made it; records uses and deletions in any other thread."""
+
+    violations: ClassVar[list[str]] = []
+
+    def __init__(self) -> None:
+        self.thread = threading.get_ident()
+        # Pickle cannot copy it, as for an object of an extension type that works only in its own thread.
+        self.lock = threading.Lock()
+
+    def use(self) -> str:
+        if threading.get_ident() != self.thread:
+            ThreadBound.violations.append("used in another thread")
+        return "used"
+
+    def __del__(self) -> None:
+        if threading.get_ident() != self.thread:
+            ThreadBound.violations.append("deleted in another thread")
+
+
+@dataclass
+class Partial:
+    """A dataclass whose own pickling leaves out its first field."""
+
+    left_out: Any
+    kept: Any
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {"kept": self.kept}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.left_out = None
+        self.kept = state["kept"]
+
+
+class Labelled:
+    """A value whose class defines its own pickling: a name, and a cart that pickle cannot copy."""
+
+    def __init__(self, name: str, cart: Cart) -> None:
+        self.name = name
+        self.cart = cart
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (Labelled, (self.name, self.cart))
+
+
+class Refusing:
+    """An object whose own pickling refuses, as a handle does."""
+
+    def __getstate__(self) -> Any:
+        raise TypeError("a Refusing cannot be pickled")
+
+
+class RefusingWithValueError:
+    """An object whose own pickling refuses with an error other than ``TypeError``, as ctypes pointers do."""
+
+    def __reduce__(self) -> Any:
+        raise ValueError("a RefusingWithValueError cannot be pickled")

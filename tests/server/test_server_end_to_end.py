@@ -9,7 +9,7 @@ import pickle
 import socket
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Awaitable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +25,8 @@ from robot_jsonrpcremote_protocol import (
     INITIALIZE_REQUEST,
     INITIALIZED_NOTIFICATION,
     LOG_NOTIFICATION,
+    REF_KEY,
+    RELEASE_REFERENCES_NOTIFICATION,
     RUN_KEYWORD_REQUEST,
     SET_LOG_LEVEL_NOTIFICATION,
     ArgumentKind,
@@ -40,6 +42,8 @@ from robot_jsonrpcremote_protocol import (
     LibraryDefinition,
     LogLevel,
     LogParams,
+    ReleasedReference,
+    ReleaseReferencesParams,
     RunKeywordErrorMode,
     RunKeywordParams,
     RunKeywordResult,
@@ -155,9 +159,6 @@ class EndToEndLib:
 
     def ping(self):
         return "pong"
-
-    def return_a_lambda(self):
-        return lambda: None
 
     def repr_of(self, value):
         return repr(value)
@@ -345,6 +346,29 @@ class MessageCacheLib:
         return 0 if cache is None else sum(name in message.message for message in cache)
 """
 
+# A GLOBAL library that returns the same cart to every client; its types come from the libraries of the Robot tests.
+SHARED_LIBRARY = """\
+from references_types import Cart
+
+
+class SharedLib:
+    ROBOT_LIBRARY_SCOPE = "GLOBAL"
+
+    def __init__(self):
+        self._cart = Cart("shared")
+
+    def shared_cart(self) -> Cart:
+        return self._cart
+
+    def count_shared_items(self, cart: Cart) -> int:
+        if cart is not self._cart:
+            raise AssertionError("This is not the shared cart.")
+        return len(cart.items)
+"""
+
+# The libraries of the Robot tests, among them ReferencesLib and its types.
+_ATESTS_LIBRARIES = Path(__file__).resolve().parents[2] / "atests" / "libraries"
+
 # Files of the server's own code. The module search path may name the package, in a development install.
 _FILES_OF_THE_SERVER = ("peer.py", "_endpoint.py", "_runner.py", "__main__.py")
 
@@ -413,6 +437,7 @@ def library_directory(tmp_path_factory: pytest.TempPathFactory) -> Path:
     (directory / "DefaultsLib.py").write_text(DEFAULTS_LIBRARY)
     (directory / "MarkedLib.py").write_text(MARKED_LIBRARY)
     (directory / "MessageCacheLib.py").write_text(MESSAGE_CACHE_LIBRARY)
+    (directory / "SharedLib.py").write_text(SHARED_LIBRARY)
     return directory
 
 
@@ -443,6 +468,14 @@ def server_with_tracebacks(library_directory: Path) -> Iterator[_Server]:
 @pytest.fixture(scope="module")
 def server_without_pickles(library_directory: Path) -> Iterator[_Server]:
     with _running_server(library_directory, "--no-pickles", "EndToEndLib") as running:
+        yield running
+
+
+@pytest.fixture(scope="module")
+def references_server(library_directory: Path) -> Iterator[_Server]:
+    with _running_server(
+        library_directory, "--pythonpath", str(_ATESTS_LIBRARIES), "ReferencesLib", "SharedLib"
+    ) as running:
         yield running
 
 
@@ -499,6 +532,11 @@ class _Session:
             RunKeywordParams(library_token=self.token, name=name, args=args, kwargs=kwargs),
         )
 
+    async def release(self, *references: dict[str, Any], count: int = 1) -> None:
+        """Release ``references``, each for ``count`` results."""
+        released = [ReleasedReference(ref=reference[REF_KEY], count=count) for reference in references]
+        await self.peer.send_notification(RELEASE_REFERENCES_NOTIFICATION, ReleaseReferencesParams(references=released))
+
     def library_messages(self) -> list[str]:
         """The forwarded messages without Robot's own TRACE lines about arguments and return values."""
         return [message for message in self.messages if message.startswith("library at ")]
@@ -519,12 +557,12 @@ async def _connection(port: int) -> AsyncIterator[_Session]:
 
 @asynccontextmanager
 async def _session(
-    port: int, log_level: str | None = None, pickle_protocol: int | None = None
+    port: int, log_level: str | None = None, pickle_protocol: int | None = None, library: str = "EndToEndLib"
 ) -> AsyncIterator[_Session]:
     """A connection to the server, after the handshake and with the library imported."""
     async with _connection(port) as session:
         await session.handshake(log_level, pickle_protocol)
-        await session.import_library("EndToEndLib")
+        await session.import_library(library)
         yield session
 
 
@@ -843,27 +881,22 @@ async def test_a_pickle_argument_to_a_server_without_pickles_is_refused(server_w
     assert error.message == "Argument 'value' is a pickle, but the server reads no pickles."
 
 
-async def test_a_return_value_that_cannot_travel_to_a_client_without_pickles_is_an_error(port: int) -> None:
+async def test_a_return_value_without_a_form_is_a_reference_for_a_client_without_pickles(port: int) -> None:
     async with _session(port) as session:
-        error = await _error_of(session.run_keyword("Make Thing"))
+        thing = await _result(session, "Make Thing")
 
-    assert error.code == -32603
-    assert error.message == (
-        "The return value of type 'EndToEndLib.Thing' cannot be sent: it is not JSON, and the client reads no pickles."
-    )
+    assert set(thing) == {REF_KEY, "type", "repr"}
+    assert thing["type"] == "EndToEndLib.Thing"
 
 
-async def test_a_return_value_that_cannot_travel_from_a_server_without_pickles_names_the_option(
+async def test_a_return_value_without_a_form_is_a_reference_from_a_server_without_pickles(
     server_without_pickles: _Server,
 ) -> None:
     async with _session(server_without_pickles.port, pickle_protocol=pickle.HIGHEST_PROTOCOL) as session:
-        error = await _error_of(session.run_keyword("Make Thing"))
+        thing = await _result(session, "Make Thing")
 
-    assert error.code == -32603
-    assert error.message == (
-        "The return value of type 'EndToEndLib.Thing' cannot be sent: it is not JSON, "
-        "and pickles are turned off with --no-pickles."
-    )
+    assert set(thing) == {REF_KEY, "type", "repr"}
+    assert thing["type"] == "EndToEndLib.Thing"
 
 
 async def test_name_with_embedded_values_is_answered_with_keyword_not_found(port: int) -> None:
@@ -960,15 +993,6 @@ async def test_library_whose_initialization_fails_is_reported_with_the_message_o
     assert 'raise ValueError("cannot start")' in error.message
     assert not [file for file in _FILES_OF_THE_SERVER if file in error.message]
     assert error.data is None
-
-
-async def test_return_value_that_cannot_be_transferred_is_answered_with_a_json_rpc_error(port: int) -> None:
-    # With pickles, so that the lambda gets as far as pickling.
-    async with _session(port, pickle_protocol=pickle.HIGHEST_PROTOCOL) as session:
-        error = await _error_of(session.run_keyword("Return A Lambda"))
-
-    assert error.code == -32603
-    assert "<lambda>" in error.message
 
 
 async def test_keyword_gets_nested_json_values_unchanged(port: int) -> None:
@@ -1452,3 +1476,171 @@ async def test_initialize_reports_what_the_server_serves(server_with_two_librari
         support_exit=True, libraries=["SecondLib", "EndToEndLib"], pickle_protocol=pickle.HIGHEST_PROTOCOL
     )
     assert result.server_info == ServerInfo(name="RobotJsonRpcRemoteServer", version=__version__)
+
+
+# --- objects that stay on the server --------------------------------------------------------------------------------
+
+PICKLE_AGREEMENTS = pytest.mark.parametrize(
+    "pickle_protocol", [None, pickle.HIGHEST_PROTOCOL], ids=["no pickles", "pickles"]
+)
+
+
+async def _result(session: _Session, name: str, *args: Any) -> Any:
+    """The return value of a keyword that must not fail."""
+    result = await session.run_keyword(name, list(args))
+    assert result.error is None, result.error
+    return result.result
+
+
+def _ref(reference: dict[str, Any]) -> dict[str, Any]:
+    """A reference as a client sends it back: its text alone."""
+    return {REF_KEY: reference[REF_KEY]}
+
+
+async def _eventually(condition: Callable[[], Awaitable[bool]], timeout: float = 10) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not await condition():
+        assert asyncio.get_running_loop().time() < deadline, "condition not met in time"
+        await asyncio.sleep(0.05)
+
+
+@PICKLE_AGREEMENTS
+async def test_a_returned_object_comes_back_as_the_same_object(
+    references_server: _Server, pickle_protocol: int | None
+) -> None:
+    async with _session(references_server.port, pickle_protocol=pickle_protocol, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart", "apple")
+        await _result(session, "Add Item", _ref(cart), "one")
+        # The whole reference as the server sent it: the server reads only its text.
+        await _result(session, "Add Item", cart, "two")
+        count = await _result(session, "Count Items", _ref(cart))
+        same = await session.run_keyword("Same Cart", [_ref(cart)])
+
+    assert set(cart) == {REF_KEY, "type", "repr"}
+    assert cart["type"] == "references_types.Cart"
+    assert cart["repr"] == "<Cart apple with 0 items>"
+    assert count == 2
+    assert same.error is None
+
+
+async def test_an_object_that_only_the_server_holds_stays_usable(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart")
+        await _result(session, "Wait A Moment", 0.1)
+        alive = await _result(session, "Live Carts")
+        count = await _result(session, "Count Items", _ref(cart))
+
+    assert alive == 1
+    assert count == 0
+
+
+async def test_an_object_without_weak_references_comes_back_as_the_same_object(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Slotted Cart")
+        count = await _result(session, "Count Slotted Items", _ref(cart))
+
+    assert cart["type"] == "ReferencesLib.SlottedCart"
+    assert count == 2
+
+
+async def test_a_global_library_gives_each_client_its_own_reference(references_server: _Server) -> None:
+    async with _session(references_server.port, library="SharedLib") as first:
+        async with _session(references_server.port, library="SharedLib") as second:
+            mine = await _result(first, "Shared Cart")
+            theirs = await _result(second, "Shared Cart")
+        # The second client is gone, with what its session kept.
+        count = await _result(first, "Count Shared Items", _ref(mine))
+
+    assert mine[REF_KEY] != theirs[REF_KEY]
+    assert count == 0
+
+
+async def test_a_thread_bound_object_is_used_released_and_dropped_in_its_thread(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as observer:
+        before = await _result(observer, "Thread Bound Alive")
+        async with _session(references_server.port, library="ReferencesLib") as session:
+            released = await _result(session, "Open Thread Bound")
+            await _result(session, "Open Thread Bound")
+            used = await _result(session, "Use Thread Bound", _ref(released))
+            await session.release(released)
+            alive = await _result(session, "Thread Bound Alive")
+        # The connection ended while its session still kept the other object.
+
+        async def all_dropped() -> bool:
+            return bool(await _result(observer, "Thread Bound Alive") == before)
+
+        await _eventually(all_dropped)
+        violations = await _result(observer, "Thread Violations")
+
+    assert used == "used"
+    assert alive == before + 1
+    assert violations == []
+
+
+async def test_an_object_returned_again_after_it_was_dropped_gets_a_new_reference(references_server: _Server) -> None:
+    async with _session(references_server.port, library="SharedLib") as session:
+        first = await _result(session, "Shared Cart")
+        await session.release(first)
+        again = await _result(session, "Shared Cart")
+        count = await _result(session, "Count Shared Items", _ref(again))
+        error = await _error_of(session.run_keyword("Count Shared Items", [_ref(first)]))
+
+    assert again[REF_KEY] != first[REF_KEY]
+    assert count == 0
+    assert error.code == -32602
+
+
+async def test_a_release_waits_for_the_call_that_came_before_it(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart")
+        # The runner is busy while the call with the reference and then its release arrive.
+        waiting = asyncio.ensure_future(session.run_keyword("Wait A Moment", [1.0]))
+        await asyncio.sleep(0.1)
+        counting = asyncio.ensure_future(session.run_keyword("Count Items", [_ref(cart)]))
+        await asyncio.sleep(0.1)
+        await session.release(cart)
+        await waiting
+        counted = await counting
+        error = await _error_of(session.run_keyword("Count Items", [_ref(cart)]))
+
+    assert counted.error is None
+    assert counted.result == 0
+    assert error.code == -32602
+
+
+async def test_an_unknown_reference_is_refused_before_the_keyword_runs(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        error = await _error_of(session.run_keyword("Count Items", [{REF_KEY: "unknown"}]))
+
+    assert error.code == -32602
+    assert error.message == "Argument 'cart' refers to no object that this session holds."
+
+
+async def test_a_reference_of_another_session_is_refused(references_server: _Server) -> None:
+    async with (
+        _session(references_server.port, library="ReferencesLib") as owner,
+        _session(references_server.port, library="ReferencesLib") as other,
+    ):
+        cart = await _result(owner, "Open Cart")
+        error = await _error_of(other.run_keyword("Count Items", [_ref(cart)]))
+
+    assert error.code == -32602
+
+
+async def test_a_dropped_reference_is_refused(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart")
+        await session.release(cart)
+        error = await _error_of(session.run_keyword("Count Items", [_ref(cart)]))
+
+    assert error.code == -32602
+
+
+async def test_a_library_converter_gets_the_original_object(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart", "apple")
+        from_cart = await _result(session, "Cart Name From Ref", _ref(cart))
+        from_name = await _result(session, "Cart Name From Ref", "pear")
+
+    assert from_cart == "apple (the cart itself)"
+    assert from_name == "pear"

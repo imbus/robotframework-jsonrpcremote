@@ -120,12 +120,41 @@ shows how suites and libraries use them.
   protocols. A side that states no `pickle_protocol` reads no pickles: it gets
   none, and it refuses one that arrives. A server in another language states
   none.
-- An object with the key `__pickled__` or `__type__` is never plain JSON: the
-  Python implementation pickles a dict with one of these keys, or refuses it if
-  no pickles are agreed.
-- A value that may not travel, because it is neither plain JSON nor typed JSON
-  and no pickles are agreed, fails the call with a `TypeError` that names its
-  type and why. A typed value that does not fit its type, or whose class cannot
+- An object that cannot travel as a value stays on the server, which sends a
+  reference to it instead:
+  `{"__ref__": "<text>", "type": "shop.Cart", "repr": "<Cart with 2 items>"}`.
+  `__ref__` holds a text that the server issued for the object in this session,
+  `type` names its class as the library definition names classes, and `repr`
+  describes it, with the text of its `repr()` where that works. A reference is
+  plain JSON, so it needs no pickles. The client sends it back with `__ref__`
+  alone; the server reads only that key.
+- The reference server sends a reference for these objects:
+  - without pickles, every value that is neither plain JSON nor typed JSON;
+  - with pickles, an object of no kind with a form that pickle cannot copy:
+    one that pickle fails on itself, such as an object of an extension type
+    without pickle support, and one whose class leaves its pickling to pickle's
+    default and that holds something that pickle cannot copy, such as a lock, a
+    socket or an open file. An object whose class defines its own pickling, with
+    `__reduce__`, `__reduce_ex__`, `__getstate__`, `__getnewargs__` or
+    `__getnewargs_ex__`, or with a reducer in `copyreg`, is pickled as its class
+    defines it, with references for its parts that pickle cannot copy. An object
+    that pickle can copy travels as a pickle, as before.
+- A reference takes the place of the object in any value: as an item of a list,
+  an object, a tuple or a set, or as a field of a dataclass or a named tuple.
+  Inside a pickle, it is a persistent ID of pickle, whose value is the reference
+  object. A value that holds a reference and needs a pickle is still one pickle.
+- The server sends the same text for the same object while it keeps the object,
+  and never issues a text twice in a session, also not after it dropped the
+  object.
+- A reference is read before any declared type: on the server, it is the object
+  it was issued for; on the client, a `JsonRpcRemote.RemoteObject`.
+- An object with the key `__pickled__`, `__type__` or `__ref__` is never plain
+  JSON: the Python implementation pickles a dict with one of these keys, or,
+  if no pickles are agreed, the server sends a reference to it and the client
+  refuses it.
+- An argument that may not travel, because it is neither plain JSON nor typed
+  JSON and no pickles are agreed, fails the call on the client with a
+  `TypeError` that names its type and why. A typed value that does not fit its type, or whose class cannot
   be imported, fails it with a `ValueError` worded as Robot Framework words a
   failed conversion, such as
   `Argument 'at' got value '{'x': 1}' (dictionary) that cannot be converted to mytypes.Point: missing field 'y'`.
@@ -145,6 +174,7 @@ shows how suites and libraries use them.
 | `IMPORT_LIBRARY_REQUEST`     | `robot/import_library`   | request      | `ImportLibraryParams`   | `ImportLibraryResult`   |
 | `RUN_KEYWORD_REQUEST`        | `robot/run_keyword`      | request      | `RunKeywordParams`      | `RunKeywordResult`      |
 | `SET_LOG_LEVEL_NOTIFICATION` | `robot/set_log_level`    | notification | `SetLogLevelParams`     |                         |
+| `RELEASE_REFERENCES_NOTIFICATION` | `robot/release_references` | notification | `ReleaseReferencesParams` |             |
 | `LOG_NOTIFICATION`           | `robot/log`              | notification | `LogParams`             |                         |
 | `TRACE_NOTIFICATION`         | `robot/trace`            | notification | `LogParams`             |                         |
 | `FINALIZE_LIBRARY_REQUEST`   | `robot/finalize_library` | request      | `FinalizeLibraryParams` | `FinalizeLibraryResult` |
@@ -171,11 +201,16 @@ on which the client imports one library:
    `robot/set_log_level` first. While the keyword runs, the server sends its log
    messages from that level on as `robot/log`, which the client logs under the
    keyword; then it sends the response.
-5. When the session ends, the client sends `robot/finalize_library` with the
+5. When the suite no longer reaches the objects that stand for a reference, the
+   client sends `robot/release_references`, and the server drops the object once
+   every result that carried it is released.
+6. When the session ends, the client sends `robot/finalize_library` with the
    token, then `robot/shutdown`, then `robot/exit` if the server announced
-   `support_exit`, and closes the connection. If a connection ends without
-   `robot/finalize_library`, the reference server finalizes its libraries itself,
-   also one whose import was still running.
+   `support_exit`, and closes the connection. The reference server drops the
+   objects that the session still keeps before it finalizes the last library of
+   the connection. If a connection ends without `robot/finalize_library`, it
+   drops them and finalizes its libraries itself, also one whose import was still
+   running.
 
 ## Data structures
 
@@ -312,6 +347,26 @@ on which the client imports one library:
   [Failures of remote keywords](/robotframework-jsonrpcremote/guides/failures/)
   shows how the failures appear in Robot Framework.
 
+### References
+
+- **`ReleaseReferencesParams`**
+  - `references`: list of `ReleasedReference`.
+- **`ReleasedReference`**
+  - `ref`: string: the text of a reference that the server sent.
+  - `count`: integer: the number of results in which the client got the
+    reference since it last released it. A result counts once, however often the
+    reference occurs in it.
+
+The server counts, for each reference, the results that carried it, and keeps
+the object until the client has released as many. A reference that it sends
+again while a release is on its way therefore stays valid. The client counts the
+results for each object that stands for a reference, and releases that count
+when Python collects the object: right away, and at the latest before its next
+request of the session. The reference server applies a release after the keyword
+calls that arrived before it, ignores a text that it does not hold, and drops
+whatever is left when the connection ends. A server that sends references must
+accept the notification; one that sends none never gets it.
+
 ### Log messages
 
 - **`LogParams`**
@@ -358,11 +413,11 @@ message. The reference server answers with these codes:
 | `-32000` | `RobotJsonRpcErrorCode.NOT_INITIALIZED`   | A library import or a keyword call before the handshake is complete. |
 | `-32001` | `RobotJsonRpcErrorCode.KEYWORD_NOT_FOUND` | A keyword that the library does not have. |
 | `-32002` | `RobotJsonRpcErrorCode.SHUTTING_DOWN`     | A library import, a keyword call or the finalizing of a library while the server is stopping, with the message `server is shutting down`. With connect retry, the client tries a library import with this answer again. |
-| `-32602` | `INVALID_PARAMS` of JSON-RPC              | The import of a library that the server does not serve, an import without a name if the server has no default library, and params that cannot be converted. |
+| `-32602` | `INVALID_PARAMS` of JSON-RPC              | The import of a library that the server does not serve, an import without a name if the server has no default library, params that cannot be converted, and an argument with a reference that the session does not hold, with the message `Argument '<name>' refers to no object that this session holds.` |
 | `-32601` | `METHOD_NOT_FOUND` of JSON-RPC            | A method that the server does not have. |
 | `-32600` | `INVALID_REQUEST` of JSON-RPC             | A message that is not a JSON object, an empty batch, a message whose `jsonrpc` is not `2.0`, and a message without a `method` as a string, with `params` that are neither an array nor an object, or with an `id` that is neither a string nor an integer. It carries the `id` of the message if that is a string or an integer, and `null` otherwise. |
 | `-32700` | `PARSE_ERROR` of JSON-RPC                 | A message that is not valid JSON, with an unknown `charset`, or whose content is not valid in its charset. |
-| `-32603` | `INTERNAL_ERROR` of JSON-RPC              | Anything else, such as an unknown library token, a return value that cannot be transferred, or a library that fails to import. |
+| `-32603` | `INTERNAL_ERROR` of JSON-RPC              | Anything else, such as an unknown library token or a library that fails to import. |
 
 The error of a library that fails to import has the message of Robot Framework,
 with the traceback of the library's code and the module search path.

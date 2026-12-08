@@ -1,6 +1,6 @@
 ---
 title: Values and types
-description: How keyword arguments and return values travel between client and server, as JSON, as typed values of classes that both share, or as pickles.
+description: How keyword arguments and return values travel between client and server, as JSON, as typed values of classes that both share, as pickles, or as references to objects that stay on the server.
 ---
 
 import { Code } from '@astrojs/starlight/components';
@@ -8,6 +8,8 @@ import shapes from '../../../../examples/values-and-types/shapes.py?raw';
 import drawing from '../../../../examples/values-and-types/Drawing.py?raw';
 import suite from '../../../../examples/values-and-types/drawing.robot?raw';
 import withoutTypes from '../../../../examples/values-and-types/without-types.robot?raw';
+import shop from '../../../../examples/references/Shop.py?raw';
+import cartSuite from '../../../../examples/references/cart.robot?raw';
 
 Keyword arguments and return values cross the connection between the client
 and the server. How a value travels depends on its type, on the type that the
@@ -27,6 +29,10 @@ keyword declares for it, and on whether both sides read pickles.
   every form.
 - **Pickles** carry the other Python objects between Python peers, if both
   sides read pickles; see [Pickles](#pickles).
+- **References** stand for objects that cannot travel as values, such as an
+  element of a user interface or an object that holds a lock: the object stays
+  on the server, and the suite gets a remote object for it; see
+  [Objects that stay on the server](#objects-that-stay-on-the-server).
 
 Where a keyword declares the type of an argument or of its return value, a
 value of that type travels in its form, also when both sides read pickles. The
@@ -98,8 +104,9 @@ Where a keyword declares no type, as without a type hint or with `Any`, a value
 that JSON cannot hold travels as a pickle if both sides read pickles. Otherwise
 a typed value names its type in the key `__type__`, as in
 `{"__type__": "shapes.Point", "x": 1, "y": 2}`, and the receiver builds it by
-that name. An object of a class without a form fails the call then, with a
-message that names its type.
+that name. An argument of a class without a form fails the call then, with a
+message that names its type, and a returned object of such a class stays on the
+server; see [Objects that stay on the server](#objects-that-stay-on-the-server).
 
 ## Pickles
 
@@ -118,9 +125,115 @@ Library    JsonRpcRemote    tcp://127.0.0.1:8271    Drawing    rpc_pickles=False
 ```
 
 Without pickles, values travel as JSON values and typed values only, as with a
-server in another language. A value that would need a pickle fails the call
+server in another language. An argument that would need a pickle fails the call
 with a message that names its type and says which side reads no pickles, such
 as `Argument 'point' of type 'mymodule.Widget' cannot be sent: it is not JSON, and rpc_pickles is off.`
+A returned object that would need a pickle stays on the server, and the suite
+gets a remote object for it.
+
+## Objects that stay on the server
+
+Some objects cannot travel as values. They stand for something alive on the
+server, such as an element of a user interface, an open connection or a
+session, or they hold something that only lives there, such as a lock, a
+socket or an open file. The server keeps such an object and sends a reference
+to it. The keyword returns a remote object in the suite, a
+`JsonRpcRemote.RemoteObject`, and a keyword of the same library that gets the
+remote object gets the object itself.
+
+These objects stay on the server:
+
+- **With pickles,** an object that pickle cannot copy: an object of an extension
+  type without pickle support, or an object of a class that leaves its pickling
+  to pickle and holds something that pickle cannot copy. An object whose class
+  defines its own pickling, with `__reduce__` or `__getstate__` for example,
+  travels as its class defines it, and only its parts that pickle cannot copy
+  stay on the server.
+- **Without pickles,** every object that is neither a JSON value nor a typed
+  value. An object that pickle could copy therefore travels as a copy with
+  pickles, and stays on the server without them. A suite whose library must get
+  such an object back, and not a copy, turns pickles off with
+  `rpc_pickles=False`.
+
+References are JSON, so they work with pickles turned off on either side.
+
+In this example, a cart of the shop holds a lock:
+
+<Code code={shop} lang="python" title="Shop.py" />
+
+The server finds the library in the current directory:
+
+```sh
+robot-jsonrpcremote-server --pythonpath . Shop
+```
+
+The suite passes the cart back to the keywords of the shop:
+
+<Code code={cartSuite} lang="text" title="cart.robot" />
+
+```sh
+robot cart.robot
+```
+
+- The log shows a remote object with the description that the server sends,
+  the text of `repr()`, such as `<Cart of Ada with 0 items>`.
+- The client needs none of the classes of these objects: the suite runs without
+  `Shop` on its module search path.
+- Two remote objects for the same object are equal, and a copy of a remote
+  object is the remote object itself.
+- The attributes and methods of the object stay on the server: `${cart.items}`
+  fails with a message that says so. The suite reads them through keywords,
+  as `Items In` does.
+- A remote object travels only back to its own session: it fails the call before
+  anything is sent in a session that started later, as with `rpc_scope=TEST`
+  in the next test, and in another import of `JsonRpcRemote`.
+
+The files are in
+[`docs/examples/references`](https://github.com/imbus/robotframework-jsonrpcremote/tree/main/docs/examples/references)
+in the repository.
+
+### How long the server keeps an object
+
+The server keeps an object as long as the suite can reach a remote object for
+it. When Python collects the last remote object for a reference, the client
+tells the server, which drops the object. When the session ends, the server
+drops whatever is left: with the default `rpc_scope=SUITE` at the end of the
+suite.
+
+```text
+*** Test Cases ***
+A Cart In A Local Variable
+    Fill A Cart
+
+A Returned Cart
+    ${cart}=    Open A Filled Cart
+    Add Item    ${cart}    pears
+
+A Cart In A Suite Variable
+    ${cart}=    Open Cart    Bea
+    VAR    ${CART}    ${cart}    scope=SUITE
+
+*** Keywords ***
+Fill A Cart
+    ${cart}=    Open Cart    Ada
+    Add Item    ${cart}    apples
+
+Open A Filled Cart
+    ${cart}=    Open Cart    Ada
+    Add Item    ${cart}    apples
+    RETURN    ${cart}
+```
+
+- The cart of `Fill A Cart` is in a local variable of the keyword. Robot
+  Framework frees the variables of an ended keyword or test only when Python's
+  cyclic garbage collector runs, since its variable scopes are reference
+  cycles. Python runs it often while Robot Framework works, so the server drops
+  the cart soon after the keyword, and at the latest when the session ends.
+- The cart of `Open A Filled Cart` goes back to its caller, so it stays as long
+  as `${cart}` holds it.
+- The cart in the suite variable stays for the following tests, until the
+  session ends.
+- A return value that is not assigned is released at once.
 
 ## Servers in other languages
 

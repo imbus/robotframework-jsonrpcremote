@@ -6,6 +6,7 @@ import math
 import pickle
 import sys
 import threading
+import traceback
 import typing
 from concurrent.futures import Future, InvalidStateError
 from pathlib import Path
@@ -26,6 +27,7 @@ from jsonrpcpeer import JsonRpcErrorCode, JsonRpcResponseError
 from robot_jsonrpcremote_protocol import (
     NOT_DECLARED,
     PICKLED_KEY,
+    REF_KEY,
     TYPE_KEY,
     AnyType,
     ArgumentDefinition,
@@ -37,12 +39,14 @@ from robot_jsonrpcremote_protocol import (
     RunKeywordError,
     RunKeywordErrorMode,
     SimpleType,
-    ValueCannotTravelError,
+    UnknownReferenceError,
     ValueDoesNotFitError,
     ValueFormat,
     resolve_type_name,
     type_name,
 )
+
+from ._references import SessionReferences
 
 _T = TypeVar("_T")
 
@@ -286,6 +290,11 @@ def _decode_arguments(
             raise JsonRpcResponseError(
                 JsonRpcErrorCode.INVALID_PARAMS, f"Argument '{label}' is a pickle, but {reason}."
             ) from None
+        except UnknownReferenceError:
+            # Not for Robot Framework to convert: the library would get the reference instead of an object.
+            raise JsonRpcResponseError(
+                JsonRpcErrorCode.INVALID_PARAMS, f"Argument '{label}' refers to no object that this session holds."
+            ) from None
         except ValueDoesNotFitError as error:
             if _robot_converts(error.type_name) and not (type(data) is dict and _has_marker(data)):
                 # Robot Framework converts the value itself, or fails as it would for a local library.
@@ -302,22 +311,12 @@ def _decode_arguments(
 
 
 def _has_marker(data: dict[str, Any]) -> bool:
-    return PICKLED_KEY in data or TYPE_KEY in data
+    return PICKLED_KEY in data or TYPE_KEY in data or REF_KEY in data
 
 
-def _encode_return_value(
-    value: Any, declared: TypeInfo | None, value_format: ValueFormat, server_reads_pickles: bool
-) -> AnyType:
-    try:
-        return cast(AnyType, value_format.encode(value, _hint_of(declared)))
-    except ValueCannotTravelError as error:
-        without_pickles = (
-            "the client reads no pickles" if server_reads_pickles else "pickles are turned off with --no-pickles"
-        )
-        raise JsonRpcResponseError(
-            JsonRpcErrorCode.INTERNAL_ERROR,
-            f"The return value of type '{error.type_name}' cannot be sent: it is not JSON, and {without_pickles}.",
-        ) from None
+def _encode_return_value(value: Any, declared: TypeInfo | None, value_format: ValueFormat) -> AnyType:
+    # A value that cannot travel as one stays on the server, as a reference: no return value fails for lack of pickles.
+    return cast(AnyType, value_format.encode(value, _hint_of(declared)))
 
 
 def _robot_run_keyword(
@@ -358,8 +357,13 @@ def _robot_run_keyword(
         r = runner.run(keyword_data, keyword_result, context)
     except ExecutionFailed as failure:
         raise KeywordFailedError(_run_keyword_error(failure)) from None
+    finally:
+        # The result keeps the arguments, and it is a reference cycle with its body. Without them, an object that a
+        # session kept goes as soon as the session drops it, in this thread, and not in a later collection in
+        # whatever thread runs it.
+        keyword_result.args = ()
 
-    return _encode_return_value(r, kw.args.return_type, value_format, server_reads_pickles)
+    return _encode_return_value(r, kw.args.return_type, value_format)
 
 
 def _robot_finalize_library(library_token: str) -> None:
@@ -387,6 +391,24 @@ def _robot_set_log_level(level: str) -> None:
         raise RuntimeError("No execution context available for setting the log level.")
 
     context.output.set_log_level(level)
+
+
+def _clear_frames(error: BaseException) -> None:
+    """Clear the local variables of the frames of ``error``, of its cause and of its context, in this thread.
+
+    The error goes to the thread of the event loop, where it joins a reference cycle with the future that carries it.
+    Without its locals, it holds no argument of a keyword, so an object that a session dropped goes in this thread,
+    and not in a later collection in another one. The tracebacks keep their lines.
+    """
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [error]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        traceback.clear_frames(current.__traceback__)
+        pending += [current.__cause__, current.__context__]
 
 
 class LogMessageSubscriber(Protocol):
@@ -449,6 +471,7 @@ class RobotRemoteContext:
                     result = command()
                     future.set_result(result)
                 except Exception as e:
+                    _clear_frames(e)
                     future.set_exception(e)
                 finally:
                     self._active_subscriber = None
@@ -567,6 +590,31 @@ class RobotRemoteContext:
         )
 
         return await asyncio.wrap_future(future)
+
+    async def release_references(
+        self,
+        references: SessionReferences,
+        released: list[tuple[str, int]],
+        subscriber: LogMessageSubscriber | None = None,
+    ) -> None:
+        """Apply a release of the client in the runner thread, after the commands that were submitted before it."""
+        if threading.current_thread() == self._runner_thread:
+            raise RuntimeError("release_references cannot be called from the runner thread.")
+
+        future = self._submit(lambda: references.release(released), subscriber)
+
+        await asyncio.wrap_future(future)
+
+    async def drop_references(
+        self, references: SessionReferences, end: bool = True, subscriber: LogMessageSubscriber | None = None
+    ) -> None:
+        """Drop every object of a session in the runner thread; with ``end``, its connection has ended."""
+        if threading.current_thread() == self._runner_thread:
+            raise RuntimeError("drop_references cannot be called from the runner thread.")
+
+        future = self._submit(lambda: references.drop_all(end), subscriber)
+
+        await asyncio.wrap_future(future)
 
     async def finalize_library(self, library_token: str, subscriber: LogMessageSubscriber | None = None) -> None:
         if threading.current_thread() == self._runner_thread:

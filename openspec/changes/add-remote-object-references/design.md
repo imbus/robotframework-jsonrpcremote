@@ -39,9 +39,9 @@ The remote library has not been released as 1.0, so client and server of this ch
 
 **Goals:**
 
-- Whether an object travels as a reference depends on the object and the server's options only, never on whether pickles are agreed.
+- Without pickles, whatever cannot travel as a value stays on the server; with pickles, pickle decides what cannot be copied, and a class that defines its own pickling decides how its objects travel.
 - Values that travel today cost what they cost today: one pickling, no extra checks.
-- An object stays on the server only as long as the suite can reach a remote object for it. It is released when Python's garbage collection on the client finds the remote object gone, and with `rpc_collect_garbage` at the latest at the end of the test.
+- An object stays on the server only as long as the suite can reach a remote object for it. It is released when Python's garbage collection on the client finds the remote object gone, and at the latest when the session ends.
 - References need no pickles: with pickles turned off on either side, they work unchanged.
 - The wire form, the rule and the pickling hooks are in the protocol package. Identity and lifetime belong to the side that owns them: the server keeps the objects, and the client keeps the remote objects and says when they are gone.
 
@@ -52,7 +52,7 @@ The remote library has not been released as 1.0, so client and server of this ch
 - A marker that a library sets on its own classes.
 - References in the example servers in Python and Node.js.
 - Mirroring Robot Framework's variable scopes on the server, so that a library's `Set Test Variable` or `VAR scope=TEST` on the server ends with the client's test. That is a change of its own, and releasing objects does not need it (see decision 6).
-- Breaking the reference cycle of `Variables` in Robot Framework itself. That belongs to Robot Framework; once it is gone, scopes go without a collection, and `rpc_collect_garbage` matters less.
+- Breaking the reference cycle of `Variables` in Robot Framework itself. That belongs to Robot Framework; once it is gone, scopes go without a collection.
 
 ## Decisions
 
@@ -67,19 +67,25 @@ The protocol package does everything that both sides share: the wire form, the m
 
 Alternative: replace live objects in the runner before encoding, and remote objects in the client before sending. This would walk every value a second time and could not reach into pickles or typed forms. Rejected.
 
-### 2. Pickle decides what cannot be copied, in a fast and a slow pass
+### 2. With pickles, pickle decides what cannot be copied, in a fast and a slow pass; without pickles, everything without a form stays
 
 The walk of `_encode` stays. For an object of no kind that has a form, the steps are:
 
-1. If its class or a base class is kept by reference, it becomes a reference.
-2. As a cheap check, if its `__reduce_ex__` raises a `TypeError` for the protocol, it becomes a reference at once. This catches extension types such as `platynui_native.UiNode`, locks, sockets, files and generators.
-3. Otherwise it needs a pickle:
-   - **With pickles agreed:** pickle the whole value once, with a pickler whose `persistent_id` turns classes kept by reference and the references found so far into persistent IDs. This fast pass is all that values that travel today ever take. If it fails, the slow pass pickles the value again with a `persistent_id` that also tries each object of no kind with a form on its own, with a plain `pickle.dumps` memoized by identity. Each object that fails becomes a reference. If the top value itself fails on its own, it goes out as a JSON reference, not as a pickle that holds only a persistent ID.
-   - **Without pickles:** try a plain `pickle.dumps` of the object with the server's highest protocol. If it fails, the object becomes a reference; if it works, encoding raises `ValueCannotTravelError` as today.
+1. **Without pickles,** where the encoder keeps references, it becomes a reference, and so does any other value that would fail as one that may not travel, such as a dict with the key of a marker, a subclass of a JSON type or a `defaultdict`. The client, which keeps no objects, fails such an argument as before.
+2. **With pickles:**
+   - As a cheap check, if its `__reduce_ex__` raises an error for the protocol, it becomes a reference at once. That is usually a `TypeError`; a class's own pickling may refuse with another error, as ctypes does with a `ValueError` for pointers. This catches extension types such as `platynui_native.UiNode`, locks, sockets, files and generators. Functions, classes and the types of `copyreg.dispatch_table`, such as `re.Pattern`, skip the check: their `__reduce_ex__` raises, although pickle copies them by name or by their reducer.
+   - Otherwise it needs a pickle. Pickle the whole value once, with a pickler whose `persistent_id` turns the references found so far into persistent IDs. This fast pass is all that values that travel today ever take. If it fails, the slow pass pickles the value again with a `persistent_id` that decides for each object of no kind with a form:
+     - one that fails the cheap check stays whole;
+     - one whose class defines its own pickling, with `__reduce__`, `__reduce_ex__`, `__getstate__`, `__getnewargs__` or `__getnewargs_ex__` other than those of `object` or with an entry in `copyreg.dispatch_table`, is pickled as its class defines it, and its parts go through the same `persistent_id`;
+     - any other is tried on its own, with a plain `pickle.dumps` memoized by identity, and becomes a reference as a whole if that fails.
 
-Why pickle decides also without pickles: turning pickles off then never turns a copyable value into a reference. Whether a library gets its own object back does not depend on a setting.
+     If the top value itself stays whole, it goes out as a JSON reference, not as a pickle that holds only a persistent ID.
 
-Why an object without a form is not taken apart: an object that holds a lock, a connection or a driver is usually the handle itself, such as a browser element that holds its driver. Pickling it with the lock as a reference inside would give the client a copy, and when sent back, the library would get a second copy, not its object. Dataclasses, named tuples, enums and the built-in containers are values by the protocol's own definition, so they are taken apart, and a reference can sit in their parts.
+Why everything without a form stays on the server without pickles: such an object could not travel at all, and keeping it is the only way for the suite to use it. It needs no pickling to decide, so the server pickles nothing without pickles. The price is that an object that pickle can copy travels as a copy with pickles and as a reference without them. A suite whose library relies on the identity of such an object turns pickles off.
+
+Why an object with pickle's default pickling is not taken apart: an object that holds a lock, a connection or a driver is usually the handle itself, such as a browser element that holds its driver. Pickling it with the lock as a reference inside would give the client a copy, and when sent back, the library would get a second copy, not its object.
+
+Why an object whose class defines its own pickling is taken apart: the class says what its value is. PlatynUI's `EvaluatedAttribute`, for example, pickles its value and the `UiNode` that owns it; the client then gets the value, with a remote object for the owner. Dataclasses, named tuples, enums and the built-in containers are values by the protocol's own definition, so they are taken apart too, and a reference can sit in their parts.
 
 The walk, the picklers and the references hold no reference cycles, neither recursive closures nor objects that point back at their owner (see decision 5 for why).
 
@@ -87,13 +93,14 @@ Alternatives:
 
 - Any value that cannot be pickled becomes one reference as a whole. A tuple of two elements would then be one opaque reference, and `${a}    ${b}=` could not unpack it. Rejected.
 - Only the `__reduce_ex__` check. It misses objects that reduce but whose state cannot be pickled, such as an object that holds a lock, and lambdas. Rejected as the only rule; kept as the cheap first check.
+- Pickle decides also without pickles, by trying to pickle the object. An object that pickle can copy but that has no form would then fail without pickles, although it could stay on the server. Rejected.
 - `Pickler.reducer_override`. It sees the same objects as `persistent_id` but cannot write a persistent ID. Rejected.
 
-### 3. Classes kept by reference are matched by name, not imported at start
+### 3. No option keeps the objects of a class by reference
 
-The names from `--by-reference` and `ROBOT_JSONRPC_BY_REFERENCE` are compared with `type_name()` of the object's class and its base classes, memoized per class. The server imports none of them at start. It imports libraries only when a client asks, and these classes usually come from the libraries' modules; importing them at start would run library code before any client needs it. Only a name without a module is a usage error.
+An object that pickle can copy travels as a copy with pickles, even if the library relies on getting the same object back. Handles, the objects for which identity matters, usually hold something that pickle cannot copy, such as an extension type's handle, a lock or a connection, and stay on the server by themselves. Without pickles, every object without a form stays on the server, so a suite that needs identity for such an object turns pickles off.
 
-Trade-off: a misspelled name is not reported. The server reference says so.
+Alternative: a server option `--by-reference CLASS`, with `ROBOT_JSONRPC_BY_REFERENCE`, that names classes whose objects stay on the server, matched by module and qualified name against the class and its base classes. It was implemented and dropped before release, as the maintainer decided: no library is known that needs it, and it can come back as a change of its own.
 
 ### 4. The wire form is a flat object, and the same object is the persistent ID
 
@@ -111,7 +118,7 @@ The server makes the texts from a random prefix per session, a full `uuid4().hex
 `RobotServerEndpoint` gets the references of its connection:
 
 - A map from the identity of an object to its entry, and one from the text to the entry. An entry holds the object, its text and the number of results that carried it and that the client has not released yet.
-- The connection's `ValueFormat` gets these references in `initialize`, and the names of the classes kept by reference come from the server's options.
+- The connection's `ValueFormat` gets these references in `initialize`.
 
 The entry holds the object by a strong reference, for three reasons:
 
@@ -136,11 +143,13 @@ The server holds them strongly and keys them by `id()`, which is valid because i
 
 When an entry goes, the object loses its last reference there, and Python deletes it in that thread. With a single thread, the references need no lock.
 
-When the connection ends, `handle_client` submits a command to `_command_queue` that drops all entries of the connection, before `finalize_all()` submits the finalizers of its libraries. So the objects go in the runner thread, and before a library's own cleanup runs. After that, the references refuse to issue new texts: a keyword that returns after the client has gone keeps nothing, and its response could not be sent anyway.
+When the connection ends, `handle_client` submits a command to `_command_queue` that drops all entries of the connection, before `finalize_all()` submits the finalizers of its libraries. So the objects go in the runner thread, and before a library's own cleanup runs. The client ends a session by finalizing its library first; when that is the last library of the connection, the server drops the objects before it finalizes it, and keeps the connection open for whatever follows. After that, the references refuse to issue new texts: a keyword that returns after the client has gone keeps nothing, and its response could not be sent anyway.
 
-The cyclic garbage collector is the one way around this rule. It runs in whichever thread allocates, on the server also in the thread of the event loop, and deletes the objects of a reference cycle there. The server's own code therefore builds no cycle that reaches an entry (decision 2). A cycle in a library's own code that holds a thread-bound object is outside what the server can control. PlatynUI is to make its iterators usable from any thread; that is a change of PlatynUI.
+The cyclic garbage collector is the one way around this rule. It runs in whichever thread allocates, on the server also in the thread of the event loop, and deletes the objects of a reference cycle there. The server's own code therefore builds no cycle that reaches an entry (decision 2). Robot Framework's `result.Keyword`, which the runner makes for each call, is such a cycle with its body and keeps the arguments of the call; the runner clears them once the call is done, so that an argument goes when the session drops it. A cycle in a library's own code that holds a thread-bound object is outside what the server can control. PlatynUI is to make its iterators usable from any thread; that is a change of PlatynUI.
 
-The count goes up once per result. The encoder collects the entries of one result and counts them only when the whole result is encoded, so a result that fails to encode counts nothing.
+The count goes up once per result. The encoder collects the entries of one result and counts them only when the whole result is encoded, so a result that fails to encode counts nothing. It counts only the references that the value as sent holds: an attempt that it gave up, such as a walk that ended in a pickle that leaves a part out, may have kept others, and it drops them again.
+
+An error of a command goes to the thread of the event loop, where it joins a reference cycle with the future that carries it. The runner clears the local variables of the frames of the error, of its cause and of its context before it hands it over, so that the arguments of a keyword that failed go when the session drops them, in the runner thread. The tracebacks keep their lines.
 
 A reference in an argument that the session does not hold raises its own subclass of `ValueError`. `_decode_arguments` answers it with `-32602` and the message `Argument '<name>' refers to no object that this session holds.` It must not take the path for types that Robot Framework converts itself, which would hand the raw reference to the library.
 
@@ -148,7 +157,7 @@ A reference in an argument that the session does not hold raises its own subclas
 
 Whether the suite still reaches a remote object is exactly what Python's garbage collection knows. One that a keyword returns to its caller, or that a suite stores in a suite variable or in a list, is not released while it is reachable. The client needs no knowledge of Robot Framework's scopes for this.
 
-When an unreachable remote object is collected depends on Robot Framework. A return value that is not assigned goes at once. The variables of an ended keyword or test go only when Python's cyclic collector runs, because each scope of Robot Framework is a reference cycle (see Context). By default, that is whenever Python decides to collect; decision 7 adds an option that collects at the end of each test.
+When an unreachable remote object is collected depends on Robot Framework. A return value that is not assigned goes at once. The variables of an ended keyword or test go only when Python's cyclic collector runs, because each scope of Robot Framework is a reference cycle (see Context). That is whenever Python decides to collect; decision 7 explains why the client adds no collection of its own.
 
 The mechanics:
 
@@ -182,24 +191,21 @@ Alternatives:
 - **Weak references on the server.** See decision 5. Rejected.
 - **A count per text.** Simpler, but the race above between a dying and a new remote object for the same text would release an object that the new one still needs. Rejected.
 
-### 7. `rpc_collect_garbage` collects at the end of each test, when asked
+### 7. No option of the client collects garbage
 
-The library option `rpc_collect_garbage` defaults to false. When it is true, `_end_test` and `_end_suite` run a full `gc.collect()`, but only while the session holds remote objects, that is while the dict with weak values is not empty. The callbacks of the remote objects that the ended test or suite held then run, and their releases go out at once. The option takes a boolean or a text that Robot Framework converts to one, as `rpc_pickles` does, and is not forwarded to the remote library.
-
-It is off by default, as the maintainer decided. Most suites hold few remote objects, and Python's own collections release them soon enough. A suite whose server runs out of memory turns it on.
+The client runs no garbage collection of its own. A remote object that only the reference counter held goes at once, and so does a return value that is not assigned. One in the variables of an ended keyword or test goes at the next collection of Python's cyclic collector, which runs often in a Robot Framework run, since Robot Framework allocates much. A scope that reached the oldest generation can stay longer, at the latest until the session ends, when the server drops everything that is left: with the default `rpc_scope=SUITE` at the end of the suite. The objects that stay that long are few and usually small handles.
 
 Alternatives:
 
-- **On by default.** A full collection costs tens of milliseconds in a large process, on every test of every suite that holds remote objects. Rejected as a default.
-- **A collection of generation 1.** Almost free, and it frees the scopes of short tests. A long test, however, allocates enough for its own scope to reach the oldest generation, and then only a full collection frees it. An option that is turned on because memory runs out must be reliable. Rejected.
-- **At the end of each keyword.** Far more often than needed, since the variables of most keywords go with their test anyway. Rejected.
+- **An option that runs a full collection at the end of each test and suite.** Robot Framework 7.5 calls the listeners at the end of a test before it ends the variable scope of the test (`suiterunner.py`: `output.end_test` before `context.end_test`), so a collection there cannot free the variables of the ending test. At the end of a suite, a collection adds nothing: with `rpc_scope=SUITE` the session ends there, and with `GLOBAL` the next test follows. Rejected, as the maintainer decided.
+- **An option that collects at the start of each test.** It would release what the ended test held before the next test calls its first keyword, for a full collection per test, which takes some tens of milliseconds in a large process. Rejected for the same reason: a suite that needs it can run `gc.collect()` in a test setup itself.
 
 ### 8. References need no pickles, and pickles stay optional
 
 References are plain JSON, in results and in arguments, and inside typed values when no pickles are agreed. A server started with `--no-pickles`, or a client with `rpc_pickles=False`, keeps every part of this change:
 
 - **The server never unpickles client data** when no pickles are agreed. That is the case today, and references add no unpickling. `persistent_load` exists only on the path that unpickles a pickle that was agreed, and it only looks up texts in the session's own map; it builds nothing.
-- **The server's trial pickling reads no input.** The rule of decision 2 calls `pickle.dumps` on objects that a library of the server returned, also without pickles, and only to decide whether to send a reference. Pickling the server's own objects runs their own `__reduce__` and `__getstate__` and nothing that a client sent. A client cannot make the server unpickle or call anything through it.
+- **The server's trial pickling reads no input.** With pickles, the rule of decision 2 calls `pickle.dumps` on objects that a library of the server returned, only to decide whether to send a reference; without pickles, the server pickles nothing. Pickling the server's own objects runs their own `__reduce__` and `__getstate__` and nothing that a client sent. A client cannot make the server unpickle or call anything through it.
 - **A reference gives a client no new power.** It names an object that the server already handed out in this session, and the client can only pass it back to the same library's keywords. Reading attributes and calling methods of remote objects is a later change, which gets a switch of its own on the server.
 
 ### 9. The client's remote objects know their session
@@ -222,18 +228,19 @@ Before a call is sent, `_encode_arguments` finds remote objects of another sessi
 
 ### 10. Robot Framework converts as for a local library
 
-On the client, a remote object goes through Robot Framework's argument conversion unchanged (see Context). On the server, references are replaced before Robot Framework converts the arguments. Custom converters, such as PlatynUI's converter that takes a selector text or an element, therefore see the real object.
+On the client, a remote object goes through Robot Framework's argument conversion unchanged (see Context), except where a type accepts `str`: Robot Framework turns any value into a string there. During a run, the client therefore gives Robot Framework `RemoteObject` next to each `str` in the declared types, also inside unions and the types of items. A `str` takes any value, so no message of a failed conversion changes. Libdoc, outside a run, still gets the types of the server. On the server, references are replaced before Robot Framework converts the arguments. Custom converters, such as PlatynUI's converter that takes a selector text or an element, therefore see the real object.
 
 ## Risks / Trade-offs
 
-- [Without `rpc_collect_garbage`, the variables of ended keywords and tests hold their remote objects until Python's cyclic collector runs; a scope that reached the oldest generation can stay for long] → `rpc_collect_garbage`. The end of the connection drops everything that is left. The guide says when objects are released and when to turn the option on.
+- [The variables of ended keywords and tests hold their remote objects until Python's cyclic collector runs; a scope that reached the oldest generation can stay for long] → The end of the connection drops everything that is left. The guide says when objects are released.
 - [A thread-bound object in a reference cycle of a library is deleted by the cyclic collector in whatever thread runs it] → The server builds no such cycle itself, and does all its own work in the runner thread. PlatynUI makes its iterators usable from any thread. Other libraries keep this risk, as they would in any process with more than one thread.
 - [The release callback runs in whatever thread drops the last reference, also inside the garbage collector, and possibly while the session ends] → It only appends under a reentrant lock and schedules a flush on the loop. A closed loop or an ended session makes it drop the release, which the end of the connection covers.
 - [The slow pass pickles nested objects on their own, which costs O(n · depth)] → It runs only where pickling the value already failed, where the call fails today.
 - [The cheap check calls `__reduce_ex__` once more for objects without a form that do pickle] → Only for such objects. In the standard library it has no side effects; a library with an expensive one pays once more.
-- [An object that pickle can copy but whose identity matters travels as a copy] → `--by-reference`; the guide shows it.
+- [An object that pickle can copy but whose identity matters travels as a copy with pickles] → Turning pickles off keeps it on the server; the guide says so.
 - [Each reference carries a `repr` text, which costs time and size] → `repr()` is usually cheap; PlatynUI's `UiNode` asks the application for nothing in it.
 - [A remote object is always true, while the local object may not be; PlatynUI's `UiNode` is false once its element is gone] → Out of scope; the guide says that attributes and state are read through keywords.
+- [A reference that the client never decodes stays on the server until the session ends: when decoding a result fails before it reaches the reference, when a timeout of Robot Framework cancels a call whose result arrives later, or when the server cannot send a response that it encoded] → Rare, and the end of the session drops it. Known limitation.
 - [Unpickling on the server now also looks up references] → `persistent_load` only finds objects in the session's own map and builds nothing, so pickles gain no new power (decision 8). Objects that stay on the server travel as JSON, not as pickles, which supports the later protection of pickles (SEC-1).
 
 ## Migration Plan

@@ -7,6 +7,8 @@ run has no path to it, so the client cannot import the classes of the defaults.
 from enum import Enum
 from typing import Any
 
+from ServerOnlyTypes import ServerOnlyCart
+
 
 class Button(Enum):
     LEFT = 1
@@ -21,3 +23,11 @@ class ServerOnlyLib:
     def call(self, f: Any = lambda: 1) -> Any:
         """Returns what ``f`` returns; its default cannot be pickled."""
         return f()
+
+    def describe_server_only_cart(self, cart: str | ServerOnlyCart) -> str:
+        """Says whether the argument is a cart or a text."""
+        return "a cart" if isinstance(cart, ServerOnlyCart) else f"the text {cart}"
+
+    def open_server_only_cart(self) -> ServerOnlyCart:
+        """Returns an object that stays on the server, of a class that the client cannot import."""
+        return ServerOnlyCart()

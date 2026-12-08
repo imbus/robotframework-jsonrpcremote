@@ -244,6 +244,15 @@ def test_values_and_types(tmp_path: Path) -> None:
     assert code == 0, _failed(result)
 
 
+def test_references(tmp_path: Path) -> None:
+    folder = _EXAMPLES / "references"
+    with _server(folder, tmp_path / "server.txt", "robot-jsonrpcremote-server", "--pythonpath", ".", "Shop"):
+        # Without the folder on the module search path: the client needs none of the classes of the objects.
+        code, result = _robot(folder, tmp_path, "cart.robot")
+
+    assert code == 0, _failed(result)
+
+
 def test_connect_retry(tmp_path: Path) -> None:
     folder = _EXAMPLES / "connect-retry"
     # The suite starts first: its library import waits for the server.

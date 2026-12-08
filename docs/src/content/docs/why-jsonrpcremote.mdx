@@ -40,6 +40,18 @@ imports and runs it, so argument conversion with type hints and custom
 converters works as for a local library, and the suite passes the library's
 arguments. One server serves several libraries.
 
+### Objects that stay on the server
+
+Some libraries hand out objects that stand for something alive where the
+library runs, and expect them back in a later keyword: an element of a user
+interface, a browser element, an open connection or a session. The Remote
+library has no way for them. With JsonRpcRemote, such an object stays on the
+server, and the suite gets a remote object for it, which it logs, compares and
+passes back to the keywords of the library, which get the object itself. The
+server keeps the object as long as the suite can reach the remote object, also
+with pickles turned off and with a server in another language that sends
+references of its own.
+
 ### Logs while the keyword runs
 
 The Remote library gets the output of a keyword with its result, after the
@@ -86,6 +98,7 @@ hangs.
 | Life of the library instance | as long as the server runs | as long as the session: a test, a suite or the run |
 | Argument conversion        | on the client, by the types that the server reports; robotremoteserver reports none | on the server, by Robot Framework, with custom converters |
 | Values                     | XML-RPC types: integers up to 32 bits, `None` becomes an empty string, other types become strings | JSON values; between Python peers, also Python objects, which travel unchanged |
+| Objects that cannot travel | the call fails, or the object becomes its string | stay on the server: the suite gets a remote object and passes it back to the library |
 | Lost connections           | the call fails with `Connection to remote server broken` | detected with their cause; connect retry, and a reconnect that checks the library definition |
 | Failures                   | continuable and fatal failures, with the traceback | continuable, fatal and skipped failures, with the type and the traceback of the error |
 | Timeouts                   | a socket timeout, which also ends a keyword call | for connecting and for each session, and keyword timeouts with cancellation, including the test and keyword timeouts of Robot Framework |

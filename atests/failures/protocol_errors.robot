@@ -2,9 +2,7 @@
 Documentation     Errors that are no failures of a keyword: Robot Framework shows the message of the server,
 ...               without the code of the error and without the traceback of the server's own code. Uses its
 ...               own server on port 8281, which some tests restart, so the shared server stays unaffected.
-Library           Collections
 Library           IsolatedServerControl.py
-Library           LogCapture.py
 Library           NestedRobot.py
 Variables         paths.py
 Suite Setup       Start The Server
@@ -31,15 +29,6 @@ A Library That Fails To Import Shows What Is Missing And The Module Search Path
     Should Not Contain    ${error}    peer.py
     Should Not Contain    ${error}    _endpoint.py
 
-A Return Value That Cannot Be Transferred Fails With The Message Of The Server
-    Import Library    JsonRpcRemote    ${URI}    ProtocolErrorsLib    rpc_scope=TEST    AS    ProtocolErrors
-    Set Log Level    DEBUG
-    ${error}=    Run Keyword And Expect Error    *<lambda>*    Return A Lambda
-    Should Not Contain    ${error}    Traceback
-    ${logs}=    Get Captured Log Messages
-    Should Not Contain Match    ${logs}    [[]remote] Traceback*
-    [Teardown]    Reset Log Level
-
 A Keyword Runs Before The Server Is Updated
     [Documentation]    With rpc_scope=TEST, the next test starts a session of its own, and Robot Framework
     ...                has registered the keywords of this one.
@@ -53,16 +42,6 @@ A Keyword That The Library No Longer Has Fails With The Message Of The Server
     ${result}=    Stays
     Should Be Equal    ${result}    Stays
 
-With The Option The Log Holds The Traceback Of The Server
-    [Setup]    Restart The Server    send_tracebacks=${True}
-    Import Library    JsonRpcRemote    ${URI}    ProtocolErrorsLib    rpc_scope=TEST    AS    ProtocolErrors
-    Set Log Level    DEBUG
-    ${error}=    Run Keyword And Expect Error    *<lambda>*    Return A Lambda
-    Should Not Contain    ${error}    Traceback
-    ${logs}=    Get Captured Log Messages
-    Should Contain Match    ${logs}    [[]remote] Traceback (most recent call last):*
-    [Teardown]    Reset Log Level
-
 With The Option The Traceback Of The Server Follows The Error Of An Import
     [Setup]    Restart The Server    send_tracebacks=${True}
     ${error}=    Import Error Of A Suite With    MissingDependencyLib
@@ -73,7 +52,7 @@ With The Option The Traceback Of The Server Follows The Error Of An Import
 *** Keywords ***
 Start The Server
     [Arguments]    ${variables}=LIB_VERSION:before    ${send_tracebacks}=${False}
-    Start Jsonrpc Server    ProtocolErrorsLib MissingDependencyLib VersionedLib    port=${PORT}
+    Start Jsonrpc Server    MissingDependencyLib VersionedLib    port=${PORT}
     ...    pythonpath=${LIBRARIES}    variables=${variables}    send_tracebacks=${send_tracebacks}
 
 Restart The Server

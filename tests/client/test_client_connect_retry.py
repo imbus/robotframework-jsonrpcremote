@@ -23,10 +23,12 @@ from JsonRpcRemote import JsonRpcRemote, _definition_changes, _Session, _time_op
 from robot_jsonrpcremote_protocol import (
     IMPORT_LIBRARY_REQUEST,
     INITIALIZE_REQUEST,
+    REF_KEY,
     RUN_KEYWORD_REQUEST,
     KeywordDefinition,
     LibraryDefinition,
     RobotJsonRpcErrorCode,
+    RunKeywordResult,
 )
 
 
@@ -437,6 +439,27 @@ def test_call_after_a_lost_connection_reconnects_and_logs_a_warning(
     match = re.fullmatch(reconnected, message)
     assert match is not None, message
     assert float(match.group(1)) >= 0.4, "the time until it reconnected includes the wait for the server"
+
+
+def test_a_remote_object_from_before_a_reconnect_belongs_to_an_ended_session(
+    server: FakeServer, connect: Callable[..., JsonRpcRemote]
+) -> None:
+    remote = connect(rpc_connect_retry_timeout=10, rpc_connect_retry_interval=0.1)
+    server.script(RUN_KEYWORD_REQUEST, RunKeywordResult(result={REF_KEY: "X", "type": "shop.Cart", "repr": "<Cart>"}))
+    cart = _call(remote, "x")
+    lost = _session(remote)
+    server.stop()
+    wait_until(lambda: lost.lost)
+    server.start()
+
+    with pytest.raises(TypeError) as error:
+        _call(remote, cart)
+
+    assert str(error.value) == (
+        "Argument 'message' holds a remote object of 'shop.Cart' that belongs to a session that has ended."
+    )
+    assert _session(remote) is not lost
+    assert server.requests.count(RUN_KEYWORD_REQUEST) == 1
 
 
 @pytest.mark.parametrize("server", ["tcp", "pipe"], indirect=True)

@@ -6,6 +6,7 @@ from connected_peers import connected_peers
 
 from jsonrpcpeer.json_helpers import as_json, from_dict, from_json
 from robot_jsonrpcremote_protocol import (
+    RELEASE_REFERENCES_NOTIFICATION,
     SET_LOG_LEVEL_NOTIFICATION,
     AnyType,
     ArgumentKind,
@@ -21,6 +22,8 @@ from robot_jsonrpcremote_protocol import (
     InitializeResult,
     LibraryDefinition,
     LogParams,
+    ReleasedReference,
+    ReleaseReferencesParams,
     RobotJsonRpcErrorCode,
     RunKeywordParams,
     RunKeywordResult,
@@ -210,6 +213,31 @@ async def test_notifications_of_the_server_definition(method: str, params: Any, 
         received = await asyncio.wait_for(seen.get(), 2)
 
     assert received == sent
+
+
+async def test_release_references_is_a_notification_of_the_server() -> None:
+    seen: asyncio.Queue[Any] = asyncio.Queue()
+
+    async def handler(raw: Any) -> None:
+        await seen.put(raw)
+
+    params = ReleaseReferencesParams(references=[ReleasedReference(ref="X", count=2)])
+    async with connected_peers() as peers:
+        peers.right.register_notification_handler(RELEASE_REFERENCES_NOTIFICATION, handler)
+        await asyncio.wait_for(peers.left.remote(ServerEndpoint).release_references(params), 2)
+        received = await asyncio.wait_for(seen.get(), 2)
+
+    assert RELEASE_REFERENCES_NOTIFICATION == "robot/release_references"
+    assert received == {"references": [{"ref": "X", "count": 2}]}
+
+
+def test_release_references_params_read_and_write_as_json() -> None:
+    params = ReleaseReferencesParams(references=[ReleasedReference(ref="X", count=2)])
+
+    assert from_json(as_json(params), dict) == {"references": [{"ref": "X", "count": 2}]}
+    assert from_dict({"references": [{"ref": "X", "count": 1}]}, ReleaseReferencesParams) == ReleaseReferencesParams(
+        references=[ReleasedReference(ref="X", count=1)]
+    )
 
 
 async def test_log_of_the_client_definition() -> None:

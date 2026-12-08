@@ -27,7 +27,7 @@ The server SHALL keep each object that it sends to a client as a reference, by a
 
 ### Requirement: The server drops an object once every result that carried it is released
 
-The server SHALL count, per reference, the results that carried it, once per result, and SHALL drop the object when the client has released as many as it sent. A reference that it sent again while a release was on its way SHALL stay valid. A release of a reference that the session does not hold SHALL be ignored.
+The server SHALL count, per reference, the results that carried it, once per result and only for results that hold the reference as sent, and SHALL drop the object when the client has released as many as it sent. A reference that it sent again while a release was on its way SHALL stay valid. A release of a reference that the session does not hold SHALL be ignored.
 
 #### Scenario: Released once after one result
 
@@ -38,6 +38,11 @@ The server SHALL count, per reference, the results that carried it, once per res
 
 - **WHEN** the object of a released reference allows no weak references, and nothing else holds it
 - **THEN** the server no longer holds it, and Python deletes it
+
+#### Scenario: A part that the sent result leaves out
+
+- **WHEN** encoding a result keeps an object for a part of it, and the result as sent leaves that part out, such as a field that its class leaves out of its own pickling
+- **THEN** the server does not hold the object afterwards
 
 #### Scenario: Sent again while a release is on its way
 
@@ -67,52 +72,27 @@ The server SHALL apply a `robot/release_references` notification only after the 
 
 ### Requirement: The server drops all objects of a session when its connection ends
 
-When the connection of a session ends, the server SHALL drop every object that the session still holds, in the thread that runs the keywords, before it finalizes the libraries of that connection.
+When the connection of a session ends, the server SHALL drop every object that the session still holds, in the thread that runs the keywords, before it finalizes the libraries of that connection. When the client finalizes the last library of its session, the server SHALL drop them before it finalizes that library.
 
 #### Scenario: The connection ends
 
 - **WHEN** the connection of a session that holds objects ends
 - **THEN** the server no longer holds them, before the libraries of the connection are finalized
 
+#### Scenario: The client ends the session
+
+- **WHEN** the client finalizes the library of a session that holds objects, as it does when the session ends
+- **THEN** the server no longer holds them, before the library is finalized
+
 ### Requirement: The server uses kept objects only in the thread that runs the keywords
 
-The server SHALL encode and decode the objects that it keeps, apply releases, and drop them only in the thread in which it runs the keywords, so that objects that work only in the thread that made them can stay on the server.
+The server SHALL encode and decode the objects that it keeps, apply releases, and drop them only in the thread in which it runs the keywords, also after a keyword that got them failed, so that objects that work only in the thread that made them can stay on the server.
 
 #### Scenario: A thread-bound object
 
 - **WHEN** a keyword returns an object that fails when it is used or deleted in any thread but the one that made it, the suite passes the remote object to another keyword, the client releases it, and later the connection ends with another such object still held
 - **THEN** none of these steps fails
 - **AND** the object reports no use and no deletion in another thread
-
-### Requirement: `--by-reference` and `ROBOT_JSONRPC_BY_REFERENCE` name classes kept by reference
-
-`--by-reference CLASS` SHALL name a class, by its module and qualified name, whose objects and those of its subclasses the server keeps by reference. It SHALL be repeatable. `ROBOT_JSONRPC_BY_REFERENCE` SHALL set the default, with names separated by commas; the option on the command line SHALL take precedence. A name without a module SHALL be a usage error.
-
-#### Scenario: A class named on the command line
-
-- **WHEN** the server is started with `--by-reference shop.Notebook`, and a keyword returns an object of `shop.Notebook`, which pickle can copy
-- **THEN** the client gets a reference, not a pickle
-
-#### Scenario: Several classes
-
-- **WHEN** the server is started with `--by-reference shop.Notebook --by-reference shop.Session`
-- **THEN** objects of both classes travel as references
-
-#### Scenario: From the environment
-
-- **WHEN** the server is started with `ROBOT_JSONRPC_BY_REFERENCE=shop.Notebook,shop.Session` and without the option
-- **THEN** objects of both classes travel as references
-
-#### Scenario: The command line takes precedence
-
-- **WHEN** the server is started with `ROBOT_JSONRPC_BY_REFERENCE=shop.Notebook` and `--by-reference shop.Session`
-- **THEN** objects of `shop.Session` travel as references, and objects of `shop.Notebook` as before
-
-#### Scenario: A name without a module
-
-- **WHEN** the server is started with `--by-reference Notebook`
-- **THEN** it ends with a usage error that names `Notebook`
-- **AND** it exits with exit code 2, without a traceback
 
 ### Requirement: An argument that is a reference reaches the keyword as its object
 
@@ -145,18 +125,10 @@ The server SHALL answer a keyword call with the code `-32602`, without running t
 - **THEN** the response is a JSON-RPC error with the code `-32602`
 - **AND** the keyword does not run
 
-## MODIFIED Requirements
+## REMOVED Requirements
 
 ### Requirement: A return value that may not travel fails the call with its reason
 
-When a keyword returns a value that cannot travel to the client under the agreement, the server SHALL answer the call with a JSON-RPC error whose message is a `TypeError` text that names the return value, its type, and that the client reads no pickles or that `--no-pickles` turned them off.
+**Reason**: A return value that cannot travel as a value now travels as a reference: without pickles, everything without a form, and with pickles, what pickle cannot copy (see the protocol's requirements on references). No return value fails for lack of pickles anymore.
 
-#### Scenario: An object for a client without pickles
-
-- **WHEN** a keyword without a return type returns an object of a class that is no dataclass, enum or named tuple, and that pickle can copy, to a client that reads no pickles
-- **THEN** the response is a JSON-RPC error whose message names the return value, the class and that the client reads no pickles
-
-#### Scenario: An object from a server without pickles
-
-- **WHEN** the server was started with `--no-pickles`, and such a keyword returns such an object to a client that reads pickles
-- **THEN** the response is a JSON-RPC error whose message names the return value, the class and `--no-pickles`
+**Migration**: None for suites: a keyword that failed with "cannot be sent" now returns a remote object, which the suite can pass back to the library's keywords. An argument that cannot travel still fails on the client, as before.

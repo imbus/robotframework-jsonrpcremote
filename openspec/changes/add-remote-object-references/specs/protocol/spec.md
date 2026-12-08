@@ -19,23 +19,37 @@ A reference SHALL be a JSON object with the key `__ref__`, whose value is the te
 - **WHEN** the server sends a reference to an object of `shop.Cart` whose `repr()` raises an exception
 - **THEN** its `repr` is a text that names `shop.Cart`, and the reference is sent
 
-### Requirement: Objects that pickle cannot copy travel as references
+### Requirement: Without pickles, objects without a form travel as references
 
-When the encoder keeps references, as the server's does, an object that is no plain JSON value, of no kind that has a form, and that pickle cannot copy on its own SHALL travel as a reference instead of failing. This SHALL be decided by pickle, whether or not pickles are agreed. An object that pickle can copy SHALL travel as before.
+When the encoder keeps references, as the server's does, and no pickles are agreed, an object that is no plain JSON value and of no kind that has a form SHALL travel as a reference instead of failing.
 
-#### Scenario: An object that holds a lock, with pickles
+#### Scenario: An object that pickle could copy
 
-- **WHEN** an object of a class that holds a `threading.Lock` is encoded without a declared type, with pickles agreed and references kept
-- **THEN** it is a reference, not a pickle
-
-#### Scenario: The same object without pickles
-
-- **WHEN** that object is encoded without a declared type, without pickles and with references kept
+- **WHEN** an object of a plain class whose attributes pickle can copy is encoded without a declared type, without pickles and with references kept
 - **THEN** it is a reference, not a `TypeError`
+
+#### Scenario: An object that holds a lock
+
+- **WHEN** an object of a class that holds a `threading.Lock` is encoded without pickles and with references kept
+- **THEN** it is a reference
+
+#### Scenario: Without keeping references
+
+- **WHEN** an object of a plain class is encoded without pickles and without keeping references, as the client encodes its arguments
+- **THEN** encoding fails with a `TypeError` that names the class, as before
+
+### Requirement: With pickles, objects that pickle cannot copy travel as references
+
+When the encoder keeps references and pickles are agreed, an object of no kind that has a form SHALL travel as a reference when its reduction for pickling raises an error, or when its class does not define its own pickling and pickle cannot copy it on its own. Every other such object SHALL travel inside a pickle.
+
+#### Scenario: An object that holds a lock
+
+- **WHEN** an object of a plain class that holds a `threading.Lock` is encoded without a declared type, with pickles agreed and references kept
+- **THEN** it is a reference, not a pickle, and the lock is not taken out of it
 
 #### Scenario: An object of an extension type without pickle support
 
-- **WHEN** an object whose class comes from an extension module and supports no pickling is encoded for its declared class, with references kept
+- **WHEN** an object whose class comes from an extension module and supports no pickling is encoded for its declared class, with pickles agreed and references kept
 - **THEN** it is a reference
 
 #### Scenario: A lambda
@@ -45,33 +59,28 @@ When the encoder keeps references, as the server's does, an object that is no pl
 
 #### Scenario: An object that pickle can copy
 
-- **WHEN** an object of a plain class whose attributes pickle can copy is encoded without a declared type and with references kept, once with pickles agreed and once without
-- **THEN** the first is a pickle
-- **AND** the second fails with a `TypeError`, as without references
+- **WHEN** an object of a plain class whose attributes pickle can copy is encoded without a declared type, with pickles agreed and references kept
+- **THEN** it is a pickle
 
 #### Scenario: Without keeping references
 
 - **WHEN** an object that holds a `threading.Lock` is encoded with pickles agreed and without keeping references
 - **THEN** encoding fails with an error from pickle, as before
 
-### Requirement: Objects of classes kept by reference travel as references
+### Requirement: An object whose class defines its own pickling is taken apart
 
-When the encoder keeps references, an object whose class, or one of whose base classes, is a class that the encoder was told to keep by reference SHALL travel as a reference, whether or not pickle can copy it and also where its place declares a type that has a form.
+When the encoder keeps references and pickles are agreed, an object whose class defines its own pickling — `__reduce__`, `__reduce_ex__`, `__getstate__`, `__getnewargs__` or `__getnewargs_ex__` other than those of `object`, or an entry in `copyreg.dispatch_table` — and whose reduction does not raise SHALL be pickled as its class defines it, with each of its parts that pickle cannot copy as a reference.
 
-#### Scenario: A class that pickle could copy
+#### Scenario: A value that holds a handle
 
-- **WHEN** the encoder is told to keep `shop.Notebook` by reference, and an object of `shop.Notebook`, which pickle can copy, is encoded with pickles agreed
-- **THEN** it is a reference, not a pickle
+- **WHEN** an object of a class whose `__reduce__` gives its name and a `Cart` that holds a lock is encoded with pickles agreed and references kept, and decoded on the client
+- **THEN** it is one pickle, in which the `Cart` is a persistent ID
+- **AND** decoding gives an object of the class with its name and a remote object for the `Cart`
 
-#### Scenario: A subclass
+#### Scenario: A class whose own pickling refuses
 
-- **WHEN** the encoder is told to keep `shop.Notebook` by reference, and an object of a subclass of it is encoded
+- **WHEN** an object whose class defines `__getstate__` that raises `TypeError` is encoded with pickles agreed and references kept
 - **THEN** it is a reference
-
-#### Scenario: A dataclass for its declared type
-
-- **WHEN** the encoder is told to keep the dataclass `shop.Session` by reference, and an object of it is encoded for the declared type `shop.Session`
-- **THEN** it is a reference, not the form of the dataclass
 
 ### Requirement: A reference takes the place of a part of a value
 
@@ -156,45 +165,6 @@ The protocol SHALL have the notification `robot/release_references` from the cli
 
 ## MODIFIED Requirements
 
-### Requirement: Values of a declared supported type travel in their form
-
-The protocol package SHALL encode an instance of a dataclass, an enum or a named tuple, a value of `datetime`, `date`, `time`, `timedelta`, `Decimal`, `bytes`, `bytearray`, `UUID` or `Path`, and a tuple, set, frozenset, dict with keys other than strings, `OrderedDict` or non-finite float in the form of the protocol when its place declares its type, whether or not pickles are agreed, unless its class is kept by reference. Decoding by the declared type SHALL build the same value back, also inside lists and dicts.
-
-#### Scenario: A dataclass
-
-- **WHEN** `Point(x=1, y=2)` of the dataclass `mytypes.Point` is encoded for the declared type `mytypes.Point`
-- **THEN** it is `{"x": 1, "y": 2}`
-- **AND** decoding it by that type gives `Point(x=1, y=2)`
-
-#### Scenario: A named tuple and an enum
-
-- **WHEN** `Pair(1, 2)` of a named tuple and the member `RED` of an enum whose value is `"red"` are encoded for their declared types
-- **THEN** they are `[1, 2]` and `"RED"`
-- **AND** decoding them by these types gives `Pair(1, 2)` and the member `RED`
-
-#### Scenario: Built-in values without a JSON form
-
-- **WHEN** `(1, 2)`, `{1, 2}`, `frozenset({1})`, `{1: "a"}`, an `OrderedDict` with the item `a` set to `1`, `float("nan")`, `float("inf")` and `float("-inf")` are encoded for their declared types
-- **THEN** they are `[1, 2]`, an array of `1` and `2`, `[1]`, `[[1, "a"]]`, `{"a": 1}`, `"NaN"`, `"Infinity"` and `"-Infinity"`
-- **AND** decoding them by these types gives the same values, of the same types
-
-#### Scenario: Standard types
-
-- **WHEN** a `datetime` of 2025-12-18 14:30 UTC, a `datetime` of the same time without a time zone, `date(2025, 12, 18)`, `time(14, 30)`, `timedelta(minutes=1, seconds=30.5)`, `Decimal("123.45")`, a `UUID`, `b"\x00\x01"`, `bytearray(b"\x00\x01")` and the Windows path `C:\tmp\x` are encoded for their declared types
-- **THEN** they are `"2025-12-18T14:30:00+00:00"`, `"2025-12-18T14:30:00"`, `"2025-12-18"`, `"14:30:00"`, `90.5`, `"123.45"`, the UUID as a string, `"AAE="`, `"AAE="` and `"C:/tmp/x"`
-- **AND** decoding them by these types gives the same values, of the same types
-
-#### Scenario: Inside lists and dicts
-
-- **WHEN** `[Point(x=1, y=2)]` is encoded for the declared type `list[mytypes.Point]`
-- **THEN** it is `[{"x": 1, "y": 2}]`
-- **AND** decoding it by that type gives `[Point(x=1, y=2)]`
-
-#### Scenario: With pickles agreed
-
-- **WHEN** the member `RED` of the enum `mytypes.Color` is encoded for the declared type `mytypes.Color` while pickles are agreed
-- **THEN** it is `"RED"`, not a pickle
-
 ### Requirement: With pickles, values without a declared type are pickled as a whole
 
 When pickles are agreed, the protocol package SHALL encode a value that is not plain JSON and is not itself a reference, at a place that does not fix its type, as an object with the single key `__pickled__`, whose value is the pickle of the value in hexadecimal, written with the agreed protocol. A value with any such part SHALL be pickled as a whole, with the references among its parts inside the pickle. Decoding SHALL unpickle it, only at the top level of a value.
@@ -228,7 +198,7 @@ When pickles are agreed, the protocol package SHALL encode a value that is not p
 
 ### Requirement: The markers are unambiguous
 
-A dict that holds the key `__pickled__`, `__type__` or `__ref__` SHALL NOT travel as plain JSON: with pickles agreed, it SHALL be pickled; without, encoding SHALL fail as for any other value that may not travel. So an object with one of these keys on the wire SHALL always be a pickle, a typed value or a reference.
+A dict that holds the key `__pickled__`, `__type__` or `__ref__` SHALL NOT travel as plain JSON: with pickles agreed, it SHALL be pickled; without, it SHALL travel as a reference where the encoder keeps references, and otherwise encoding SHALL fail as for any other value that may not travel. So an object with one of these keys on the wire SHALL always be a pickle, a typed value or a reference.
 
 #### Scenario: A dict with the key of a typed value
 
@@ -244,8 +214,13 @@ A dict that holds the key `__pickled__`, `__type__` or `__ref__` SHALL NOT trave
 
 #### Scenario: Without pickles
 
-- **WHEN** `{"__pickled__": "x"}` is encoded without pickles
+- **WHEN** `{"__pickled__": "x"}` is encoded without pickles and without keeping references
 - **THEN** encoding fails with a `TypeError`
+
+#### Scenario: Without pickles, on the server
+
+- **WHEN** `{"__pickled__": "x"}` is encoded without pickles and with references kept
+- **THEN** it is a reference
 
 ### Requirement: A value that may not travel fails with a TypeError
 
@@ -253,12 +228,12 @@ When no pickles are agreed, encoding a value that is neither plain JSON nor type
 
 #### Scenario: An object of an unsupported class
 
-- **WHEN** an object of a class that is no dataclass, enum or named tuple, and that pickle can copy, is encoded without pickles
+- **WHEN** an object of a class that is no dataclass, enum or named tuple is encoded without pickles and without keeping references
 - **THEN** encoding fails with a `TypeError` that names the class
 
 #### Scenario: Other subclasses of the JSON types
 
-- **WHEN** a value of a subclass of `str` or a `defaultdict` is encoded without a declared type and without pickles
+- **WHEN** a value of a subclass of `str` or a `defaultdict` is encoded without a declared type, without pickles and without keeping references
 - **THEN** encoding fails with a `TypeError` that names its type
 
 #### Scenario: An object that pickle cannot copy, without keeping references

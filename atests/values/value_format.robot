@@ -1,7 +1,8 @@
 *** Settings ***
 Documentation     The value format between our client and our server: with pickles turned off on either side, a
-...               value that JSON cannot hold travels as typed JSON, and an object without a form fails with a
-...               message that names the option; values of declared types travel as typed JSON in any case. Each
+...               value that JSON cannot hold travels as typed JSON; an argument without a form fails with a
+...               message that names the option, and a returned object without a form stays on the server as a
+...               remote object; values of declared types travel as typed JSON in any case. Each
 ...               test starts the server that it needs, on port 8288 with pickles or on port 8289 with
 ...               --no-pickles, and imports the remote library itself, under an alias of its own. The types of
 ...               TypedValuesLib come from typed_values_types, which the client imports by its name too; the
@@ -28,12 +29,13 @@ With Pickles Turned Off On The Client An Object Fails With The Option
     ...    TypeError: Argument 'value' of type 'ArgumentValuesLib.Thing' cannot be sent: it is not JSON, and rpc_pickles is off.
     ...    ClientWithoutPickles.Same Value    ${thing}
 
-With Pickles Turned Off On The Server A Returned Object Fails With The Option
+With Pickles Turned Off On The Server A Returned Object Stays On The Server
     Start A Server    ${WITHOUT_PICKLES}    pickles=${False}
     Import The Library    ${WITHOUT_PICKLES}    ServerWithoutPickles
-    Run Keyword And Expect Error
-    ...    *The return value of type 'ArgumentValuesLib.Thing' cannot be sent: it is not JSON, and pickles are turned off with --no-pickles.
-    ...    ServerWithoutPickles.Make Thing    kept
+    ${thing}=    ServerWithoutPickles.Make Thing    kept
+    Should Be Equal    ${{type($thing).__name__}}    RemoteObject
+    ${value}=    ServerWithoutPickles.Value Of Thing    ${thing}
+    Should Be Equal    ${value}    kept
 
 A Tuple Makes A Round Trip With Pickles Turned Off On The Client
     Start A Server    ${WITH_PICKLES}

@@ -8,12 +8,13 @@ import pickle
 import shlex
 import sys
 import time
+import types
 import typing
 import weakref
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, fields
 from enum import Enum
-from threading import Event, Lock, Thread
+from threading import Event, Lock, RLock, Thread
 from typing import Any, TypeVar, cast
 from urllib.parse import urlparse
 
@@ -33,6 +34,9 @@ from jsonrpcpeer import (
 )
 from robot_jsonrpcremote_protocol import (
     NOT_DECLARED,
+    REF_KEY,
+    REF_REPR_KEY,
+    REF_TYPE_KEY,
     ArgumentDefinition,
     ArgumentKind,
     ClientCapabilities,
@@ -47,6 +51,9 @@ from robot_jsonrpcremote_protocol import (
     LibraryDefinition,
     LogParams,
     PickleNotAgreedError,
+    References,
+    ReleasedReference,
+    ReleaseReferencesParams,
     RobotJsonRpcErrorCode,
     RunKeywordError,
     RunKeywordErrorMode,
@@ -225,6 +232,189 @@ def _has_unresolved(hint: Any) -> bool:
     return any(_has_unresolved(argument) for argument in typing.get_args(hint))
 
 
+class RemoteObject:
+    """An object that stays on the server, as a keyword of a remote library returned it.
+
+    It shows the server's description of the object, and travels back to the keywords of its own session as the
+    reference to the object, so that they get the object itself. Its attributes and methods stay on the server. The
+    server keeps the object as long as the suite can reach a remote object for it.
+    """
+
+    __slots__ = ("__weakref__", "_count", "_ref", "_references", "_repr", "_type")
+
+    def __init__(self, ref: str, type_name: str, shown: str, references: "_RemoteObjects", count: list[int]) -> None:
+        self._ref = ref
+        self._type = type_name
+        self._repr = shown
+        self._references = references
+        # The results that carried the reference since this remote object was made; shared with its finalizer.
+        self._count = count
+
+    def __repr__(self) -> str:
+        return self._repr
+
+    def __str__(self) -> str:
+        return self._repr
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, RemoteObject):
+            return NotImplemented
+        return other._references is self._references and other._ref == self._ref
+
+    def __hash__(self) -> int:
+        return hash((id(self._references), self._ref))
+
+    def __getattr__(self, name: str) -> Any:
+        # Only called for attributes that the remote object does not have.
+        type_name = object.__getattribute__(self, "_type")
+        raise AttributeError(
+            f"A remote object of '{type_name}' has no attribute '{name}' here: the object stays on the server, "
+            "where only the keywords of its library use it."
+        )
+
+    def __copy__(self) -> "RemoteObject":
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "RemoteObject":
+        return self
+
+    def __reduce_ex__(self, protocol: Any) -> Any:
+        raise TypeError(f"A remote object of '{self._type}' travels only to the keywords of its own session.")
+
+
+class _ForeignRemoteObjectError(TypeError):
+    """A remote object of another session, which cannot travel in this one."""
+
+    def __init__(self, remote: RemoteObject) -> None:
+        self.type_name = remote._type
+        self.ended = remote._references.ended
+        belongs = "a session that has ended" if self.ended else "another import of JsonRpcRemote"
+        super().__init__(f"A remote object of '{self.type_name}' belongs to {belongs}.")
+        self.belongs = belongs
+
+
+class _RemoteObjects(References):
+    """The references of one session on the client: the remote objects that stand for them, and their release.
+
+    The release callback of a remote object runs in whatever thread drops its last reference, also inside the
+    garbage collector, so it only records the release under the lock and schedules a flush on the session's loop.
+    The lock is reentrant, since that thread may hold it already.
+    """
+
+    def __init__(self, resources: "_SessionResources") -> None:
+        super().__init__()
+        self._resources = resources
+        self._lock = RLock()
+        self._objects: weakref.WeakValueDictionary[str, RemoteObject] = weakref.WeakValueDictionary()
+        # The counts to release, by the text of the reference, in the order in which they were released.
+        self._pending: dict[str, int] = {}
+        self._flush_scheduled = False
+        # Keeps the flushes alive while they run; asyncio holds only weak references to tasks.
+        self._flushes: set[asyncio.Task[None]] = set()
+        # Set once the session has ended: the server drops its objects then, so there is nothing more to release.
+        self.ended = False
+
+    def reference_of(self, value: Any) -> dict[str, Any] | None:
+        if not isinstance(value, RemoteObject):
+            return None
+        if value._references is not self:
+            raise _ForeignRemoteObjectError(value)
+        return {REF_KEY: value._ref}
+
+    def resolve(self, data: dict[str, Any], carried: dict[str, Any]) -> Any:
+        text: str = data[REF_KEY]
+        type_name = str(data.get(REF_TYPE_KEY, "object"))
+        shown = str(data.get(REF_REPR_KEY, f"<{type_name} object>"))
+        with self._lock:
+            remote = self._objects.get(text)
+            if remote is None:
+                count = [0]
+                remote = RemoteObject(text, type_name, shown, self, count)
+                weakref.finalize(remote, self._released, text, count).atexit = False
+                self._objects[text] = remote
+            else:
+                # The latest description of the object.
+                remote._repr = shown
+        carried[text] = remote
+        return remote
+
+    def count(self, carried: dict[str, Any]) -> None:
+        with self._lock:
+            for remote in carried.values():
+                remote._count[0] += 1
+
+    def close(self) -> None:
+        """The session has ended. Without the lock: it may run while a stuck thread holds it."""
+        self.ended = True
+
+    def _released(self, text: str, count: list[int]) -> None:
+        """The callback of a remote object that Python collected, in whatever thread that happened."""
+        if count[0] == 0:
+            return
+        with self._lock:
+            loop = self._resources.loop
+            if self.ended or loop is None:
+                return
+            self._pending[text] = self._pending.get(text, 0) + count[0]
+            if self._flush_scheduled:
+                return
+            try:
+                loop.call_soon_threadsafe(self._start_flush)
+            except RuntimeError:
+                # The loop is closed: the session has ended, and the server drops its objects.
+                self._pending.clear()
+                return
+            self._flush_scheduled = True
+
+    def _start_flush(self) -> None:
+        # On the session's loop. The flush takes the pending releases only when it runs, so a keyword call that
+        # flushes first sends them ahead of its request.
+        task = asyncio.get_running_loop().create_task(self.flush())
+        self._flushes.add(task)
+        task.add_done_callback(self._flushes.discard)
+
+    async def flush(self) -> None:
+        """Send the pending releases in one notification, on the session's loop."""
+        with self._lock:
+            pending, self._pending = self._pending, {}
+            self._flush_scheduled = False
+            endpoint = self._resources.endpoint
+            if not pending or self.ended or endpoint is None:
+                return
+        params = ReleaseReferencesParams(
+            references=[ReleasedReference(ref=text, count=count) for text, count in pending.items()]
+        )
+        # The connection may be gone; the server drops the objects of the session then.
+        with contextlib.suppress(Exception):
+            await endpoint.server.release_references(params)
+
+
+def _accepts_text(hint: Any) -> bool:
+    """Whether a type hint accepts ``str`` somewhere, also as a member of a union or as the type of items."""
+    return hint is str or any(_accepts_text(argument) for argument in typing.get_args(hint))
+
+
+def _with_remote_objects(hint: Any) -> Any:
+    """``hint`` with ``RemoteObject`` next to each ``str`` in it.
+
+    Robot Framework turns any value into a string where a type accepts one, also a remote object. With the class of
+    the remote object next to it, the remote object goes to the server unchanged, and Robot Framework converts the
+    object there, as for a local library.
+    """
+    if hint is str:
+        return typing.Union[str, RemoteObject]
+    origin, arguments = typing.get_origin(hint), typing.get_args(hint)
+    if origin is None or not arguments:
+        return hint
+    converted = tuple(_with_remote_objects(argument) for argument in arguments)
+    if origin in (typing.Union, types.UnionType):
+        return typing.Union[converted]
+    try:
+        return origin[converted]
+    except TypeError:
+        return hint
+
+
 def _without_pickles(session: "_Session") -> str:
     """Why the session sends and unpickles no pickles."""
     return "rpc_pickles is off" if not session.reads_pickles else "the server reads no pickles"
@@ -251,6 +441,10 @@ def _encode_arguments(
         declared = declared_type(argument.type) if argument is not None else NOT_DECLARED
         try:
             return session.value_format.encode(value, declared)
+        except _ForeignRemoteObjectError as error:
+            raise TypeError(
+                f"Argument '{label}' holds a remote object of '{error.type_name}' that belongs to {error.belongs}."
+            ) from None
         except ValueCannotTravelError as error:
             raise TypeError(
                 f"Argument '{label}' of type '{error.type_name}' cannot be sent: it is not JSON, "
@@ -540,6 +734,8 @@ class _Session:
         self._timeout = timeout
 
         self._res = _SessionResources()
+        # The remote objects of the session; they refer to the resources, never to the session.
+        self.references = _RemoteObjects(self._res)
         self.initialized = Event()
         # Set once the worker has ended; from then on, the session runs no more calls. Shared with
         # the resources, so that ending the session stops waiting for a worker that has ended.
@@ -600,6 +796,7 @@ class _Session:
 
     def _end(self) -> None:
         """Mark the session as ended and fail the calls that its worker will never run."""
+        self.references.close()
         with self._calls_lock:
             self.ended.set()
             stranded = [call for call in self._calls if not call.done()]
@@ -669,7 +866,9 @@ class _Session:
         self.server_info = initialize_result.server_info
         own = pickle.HIGHEST_PROTOCOL if self.reads_pickles else None
         theirs = initialize_result.capabilities.pickle_protocol if initialize_result.capabilities else None
-        self.value_format = ValueFormat(agreed_pickle_protocol(own, theirs), dict_types=(DotDict,))
+        self.value_format = ValueFormat(
+            agreed_pickle_protocol(own, theirs), dict_types=(DotDict,), references=self.references
+        )
         self.client_endpoint.server_capabilities = initialize_result.capabilities
 
         await self.client_endpoint.server.initialized(InitializedParams())
@@ -805,6 +1004,8 @@ class _Session:
     def stop(self) -> None:
         # First: the connection ends during the teardown, and that is no loss.
         self.closed_by_client = True
+        # The server drops the objects of the session when its connection ends: nothing more to release.
+        self.references.close()
         _finalize_session(self._res, self._timeout)
 
     @property
@@ -866,6 +1067,8 @@ class _Session:
         if self.library_token is None:
             raise RuntimeError("Library token is not initialized yet")
 
+        # Releases that are pending go ahead of the request, whether or not their own flush has run yet.
+        await self.references.flush()
         await self.client_endpoint.report_log_level(log_level)
         return await self.client_endpoint.server.run_keyword(
             RunKeywordParams(library_token=self.library_token, name=name, args=args, kwargs=named)
@@ -1150,13 +1353,18 @@ class JsonRpcRemote:
 
     def get_keyword_types(self, name: str) -> TypeHints | None:
         type_hints: dict[str, Any] = {}
+        # Outside a run, as under Libdoc, the types are those of the server.
+        running = _robot_log_level() is not None
         for arg in self._get_keyword_definition(name).args:
             if arg.type:
                 # The class itself, so that Robot Framework converts on the client and Libdoc describes it; the
                 # text as it is where a class is not installed on the client.
                 declared = self._declared_type(arg.type)
                 missing = declared is NOT_DECLARED or _has_unresolved(declared)
-                type_hints[arg.name] = arg.type if missing else declared
+                if running and declared is not NOT_DECLARED and _accepts_text(declared):
+                    type_hints[arg.name] = _with_remote_objects(declared)
+                else:
+                    type_hints[arg.name] = arg.type if missing else declared
 
         return type_hints if type_hints else None
 

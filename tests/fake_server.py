@@ -27,6 +27,7 @@ from robot_jsonrpcremote_protocol import (
     INITIALIZE_REQUEST,
     INITIALIZED_NOTIFICATION,
     LOG_NOTIFICATION,
+    RELEASE_REFERENCES_NOTIFICATION,
     RUN_KEYWORD_REQUEST,
     SET_LOG_LEVEL_NOTIFICATION,
     SHUTDOWN_REQUEST,
@@ -136,7 +137,8 @@ class FakeServer:
         # The pickle protocol in the default answer to `initialize`; `None` states that the server reads no pickles.
         self.pickle_protocol: int | None = pickle.HIGHEST_PROTOCOL
         self.connections: list[FakeConnection] = []
-        # The method of each request and each ``robot/set_log_level`` notification, in order.
+        # The method of each request and of each ``robot/set_log_level`` and ``robot/release_references``
+        # notification, in the order in which they arrived.
         self.requests: list[str] = []
         # The params of each entry in ``requests``.
         self.params: list[Any] = []
@@ -239,6 +241,7 @@ class FakeServer:
             peer.register_request_handler(method, self._handler(method, peer))
         peer.register_notification_handler(INITIALIZED_NOTIFICATION, self._ignore)
         peer.register_notification_handler(SET_LOG_LEVEL_NOTIFICATION, self._record_log_level)
+        peer.register_notification_handler(RELEASE_REFERENCES_NOTIFICATION, self._record_release)
         peer.register_notification_handler(EXIT_NOTIFICATION, self._exit_handler(peer))
         self._peers.add(peer)
         try:
@@ -306,6 +309,10 @@ class FakeServer:
 
     async def _record_log_level(self, params: Any) -> None:
         self.requests.append(SET_LOG_LEVEL_NOTIFICATION)
+        self.params.append(params)
+
+    async def _record_release(self, params: Any) -> None:
+        self.requests.append(RELEASE_REFERENCES_NOTIFICATION)
         self.params.append(params)
 
     def _exit_handler(self, peer: JsonRpcPeer) -> Callable[[Any], Coroutine[Any, Any, None]]:

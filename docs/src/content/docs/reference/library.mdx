@@ -24,7 +24,7 @@ Library    JsonRpcRemote    uri    library_name    *library_args
 | `rpc_scope`                  | `SUITE`                | When a session ends: `TEST`, `SUITE` or `GLOBAL`; see [Sessions and rpc_scope](/robotframework-jsonrpcremote/guides/sessions/). |
 | `rpc_connect_retry_timeout`  | `0`                    | How long to keep trying to connect while the server is not reachable, in seconds or as a time string such as `1 minute`. `0` turns connect retry off; see [Lost connections and connect retry](/robotframework-jsonrpcremote/guides/lost-connections/). |
 | `rpc_connect_retry_interval` | `1.0`                  | How long to wait between two attempts to connect, in seconds or as a time string. It must be greater than 0 when connect retry is on. |
-| `rpc_pickles`                | `True`                 | Whether the client reads and sends pickles, which carry Python objects that JSON cannot hold between Python peers. With `False`, it states no pickle protocol, and a value that needs a pickle fails the call; see [Values](/robotframework-jsonrpcremote/reference/protocol/#values). |
+| `rpc_pickles`                | `True`                 | Whether the client reads and sends pickles, which carry Python objects that JSON cannot hold between Python peers. With `False`, it states no pickle protocol: an argument that needs a pickle fails the call, and a returned object without a form stays on the server as a [remote object](#remote-objects); see [Values](/robotframework-jsonrpcremote/reference/protocol/#values). |
 | `**library_kw_args`          | none                   | Named arguments of the remote library. |
 
 ## Arguments of the remote library
@@ -67,6 +67,51 @@ that needs it fails the call with a message that names the class and why it
 cannot be imported; an argument of that class still travels, such as a dict
 from which the server builds a dataclass. See
 [Values and types](/robotframework-jsonrpcremote/guides/values-and-types/).
+
+### Remote objects
+
+A keyword that returns an object that cannot travel as a value, such as an
+object that holds a lock or an element of a user interface, returns a
+`JsonRpcRemote.RemoteObject` in the suite: the object stays on the server, and
+the client gets a reference to it. The
+[protocol](/robotframework-jsonrpcremote/reference/protocol/#values) says which
+objects stay on the server. A reference becomes a remote object whatever return
+type the keyword declares, also when its class is not installed on the client,
+and also inside lists, dicts and other values.
+
+- In the log, a remote object shows the description that the server sent, the
+  text of the object's `repr()`.
+- Two remote objects for the same object are equal, and a copy of a remote
+  object, also a deep copy, is the remote object itself.
+- Passed to a keyword of its own session, on its own or inside a list, a dict or
+  another value, a remote object travels back as its reference, and the keyword
+  gets the original object. Robot Framework converts the argument on the server
+  as for a local library, also where the argument also takes a text, such as
+  `str | Element`.
+- A remote object travels only back to its own session. Passed to a keyword of
+  another session, it fails the call before anything is sent, with a message
+  that says whether it belongs to a session that has ended, as with
+  `rpc_scope=TEST` in the next test or after a reconnect, or to another import
+  of `JsonRpcRemote`.
+- Its attributes and methods stay on the server: `${cart.items}` fails with a
+  message that says so. A suite reads them through keywords of the library.
+- A remote object is always true.
+
+The server keeps the object as long as the suite can reach a remote object for
+it. When Python collects the last remote object for a reference, the client tells
+the server right away, and at the latest before its next keyword call, and the
+server drops the object. When the session ends, the server drops whatever is
+left. So when the server drops an object depends on how long the suite holds its
+remote object:
+
+- A return value that is not assigned is released at once.
+- A remote object that a keyword returns to its caller, or that a suite keeps in
+  a suite variable or in a list, stays as long as the suite holds it.
+- Robot Framework frees the variables of an ended keyword or test only when
+  Python's cyclic garbage collector runs, since each of its variable scopes is a
+  reference cycle. A remote object in a local variable of a keyword or in a
+  variable of a test is therefore released at the next collection after its
+  keyword or test ended, and at the latest when the session ends.
 
 ## Options of the client
 

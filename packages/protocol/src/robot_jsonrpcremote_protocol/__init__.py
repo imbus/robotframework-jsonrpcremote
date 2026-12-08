@@ -7,14 +7,20 @@ from jsonrpcpeer import JsonRpcEndpoint, rpc_notification, rpc_request
 
 from .values import NOT_DECLARED as NOT_DECLARED
 from .values import PICKLED_KEY as PICKLED_KEY
+from .values import REF_KEY as REF_KEY
+from .values import REF_REPR_KEY as REF_REPR_KEY
+from .values import REF_TYPE_KEY as REF_TYPE_KEY
 from .values import TYPE_KEY as TYPE_KEY
 from .values import VALUE_KEY as VALUE_KEY
 from .values import PickleNotAgreedError as PickleNotAgreedError
+from .values import References as References
+from .values import UnknownReferenceError as UnknownReferenceError
 from .values import UnresolvedType as UnresolvedType
 from .values import ValueCannotTravelError as ValueCannotTravelError
 from .values import ValueDoesNotFitError as ValueDoesNotFitError
 from .values import ValueFormat as ValueFormat
 from .values import agreed_pickle_protocol as agreed_pickle_protocol
+from .values import reference_to as reference_to
 from .values import resolve_type_name as resolve_type_name
 from .values import type_name as type_name
 from .values import unresolved_type as unresolved_type
@@ -213,6 +219,19 @@ class RunKeywordResult:
 
 
 @dataclass
+class ReleasedReference:
+    # The text of a reference that the server sent.
+    ref: str
+    # The number of results that carried the reference since the client last released it; each counts once.
+    count: int
+
+
+@dataclass
+class ReleaseReferencesParams:
+    references: list[ReleasedReference]
+
+
+@dataclass
 class LogParams:
     message: str
     level: LogLevel | None = None
@@ -227,6 +246,8 @@ INITIALIZED_NOTIFICATION = "robot/initialized"
 IMPORT_LIBRARY_REQUEST = "robot/import_library"
 FINALIZE_LIBRARY_REQUEST = "robot/finalize_library"
 RUN_KEYWORD_REQUEST = "robot/run_keyword"
+
+RELEASE_REFERENCES_NOTIFICATION = "robot/release_references"
 
 SHUTDOWN_REQUEST = "robot/shutdown"
 EXIT_NOTIFICATION = "robot/exit"
@@ -258,6 +279,10 @@ class ServerEndpoint(JsonRpcEndpoint):
     @rpc_request(RUN_KEYWORD_REQUEST)
     @abstractmethod
     async def run_keyword(self, params: RunKeywordParams) -> RunKeywordResult: ...
+
+    @rpc_notification(RELEASE_REFERENCES_NOTIFICATION)
+    async def release_references(self, params: ReleaseReferencesParams) -> None:
+        """The client no longer holds these references; a server that sends no references never gets this."""
 
     @rpc_request(FINALIZE_LIBRARY_REQUEST)
     @abstractmethod

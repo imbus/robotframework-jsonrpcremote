@@ -22,6 +22,7 @@ from robot_jsonrpcremote_protocol import (
     InitializeResult,
     LogLevel,
     LogParams,
+    ReleaseReferencesParams,
     RobotJsonRpcErrorCode,
     RunKeywordParams,
     RunKeywordResult,
@@ -36,6 +37,7 @@ from robot_jsonrpcremote_protocol import (
 )
 
 from .__version__ import __version__
+from ._references import SessionReferences
 from ._runner import DEFAULT_VALUE_FORMAT, KeywordFailedError, RobotRemoteContext
 
 logger = logging.getLogger("robot_jsonrpcremote_server.endpoint")
@@ -94,6 +96,8 @@ class RobotServerEndpoint(ServerEndpoint):
         self.remote_context = remote_context
         # Whether the server reads pickles; with --no-pickles, it states none in its answer to `initialize`.
         self.reads_pickles = pickles
+        # The objects that this connection keeps.
+        self.references = SessionReferences()
         # The value format that this client agreed with the server in `initialize`.
         self.value_format = DEFAULT_VALUE_FORMAT
         self.libraries = list(libraries) if libraries is not None else []
@@ -179,7 +183,9 @@ class RobotServerEndpoint(ServerEndpoint):
             self.log_level = params.log_level
         own = pickle.HIGHEST_PROTOCOL if self.reads_pickles else None
         theirs = params.capabilities.pickle_protocol if params.capabilities is not None else None
-        self.value_format = ValueFormat(agreed_pickle_protocol(own, theirs), dict_types=(DotDict,))
+        self.value_format = ValueFormat(
+            agreed_pickle_protocol(own, theirs), dict_types=(DotDict,), references=self.references
+        )
 
         return InitializeResult(
             capabilities=ServerCapabilities(support_exit=True, libraries=self.libraries, pickle_protocol=own),
@@ -257,9 +263,21 @@ class RobotServerEndpoint(ServerEndpoint):
             logger.debug("Keyword '%s' failed: %s", params.name, failure.error.message)
             return RunKeywordResult(error=failure.error)
 
+    async def release_references(self, params: ReleaseReferencesParams) -> None:
+        # Submitted before the first await, like a keyword call: it applies after the calls that came before it.
+        released = [(item.ref, item.count) for item in params.references]
+        try:
+            await self.remote_context.release_references(self.references, released, subscriber=self)
+        except JsonRpcResponseError:
+            # The server is stopping; the objects go with the connection.
+            logger.debug("Release of %d references not applied: the server is stopping", len(released))
+
     @_counted
     async def finalize_library(self, params: FinalizeLibraryParams) -> FinalizeLibraryResult:
         logger.debug("Finalizing library token: %s", params.token)
+        if self._imported_tokens == {params.token}:
+            # The last library of the session: the objects that it kept go before the library's own cleanup.
+            await self._drop_references(end=False)
         await self.remote_context.finalize_library(params.token, subscriber=self)
         self._imported_tokens.discard(params.token)
         return FinalizeLibraryResult()
@@ -280,6 +298,14 @@ class RobotServerEndpoint(ServerEndpoint):
         if self.rpc_peer is not None:
             end_connection(self.rpc_peer)
 
+    async def _drop_references(self, end: bool) -> None:
+        """Drop the objects that the session keeps; a failure is only logged, as nobody waits for it."""
+        try:
+            await self.remote_context.drop_references(self.references, end=end, subscriber=self)
+        except Exception:
+            # The server is stopping: its runner no longer runs commands, and the objects go with the process.
+            logger.debug("Failed to drop the objects of the session", exc_info=True)
+
     async def _finalize(self, token: str) -> None:
         """Finalize a library of a client that is gone; a failure is only logged, as nobody waits for it."""
         try:
@@ -288,11 +314,14 @@ class RobotServerEndpoint(ServerEndpoint):
             logger.debug("Failed to finalize library token '%s' on disconnect", token, exc_info=True)
 
     async def finalize_all(self) -> None:
-        """Finalize every library imported on this connection (called on disconnect).
+        """End what this connection holds on the server (called on disconnect).
 
-        An import that is still running finalizes its library itself once it has completed.
+        First, the objects that the session keeps are dropped, in the thread that runs the keywords and before the
+        libraries' own cleanup. Then every library imported on this connection is finalized; an import that is still
+        running finalizes its library itself once it has completed.
         """
         self._disconnected = True
+        await self._drop_references(end=True)
         for token in list(self._imported_tokens):
             try:
                 await self._finalize(token)

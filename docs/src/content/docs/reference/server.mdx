@@ -100,6 +100,33 @@ keyword, as for a local library, also by the type of a default: the string
 keywords that a library calls, for example to set a variable or to run another
 keyword, act on the server's execution, too.
 
+## Objects that stay on the server
+
+An object that cannot travel as a value stays on the server, which sends a
+reference to it; the suite gets a remote object for it, which travels back as
+that reference. The
+[protocol](/robotframework-jsonrpcremote/reference/protocol/#values) gives the
+rule, and the guide
+[Values and types](/robotframework-jsonrpcremote/guides/values-and-types/#objects-that-stay-on-the-server)
+shows it in a suite.
+
+- **What stays:** with pickles, an object that pickle cannot copy; an object
+  whose class defines its own pickling travels as its class defines it, and only
+  its parts that pickle cannot copy stay. Without pickles, every object that is
+  neither a JSON value nor a typed value stays.
+- **Each session has its own objects:** a reference that another session
+  received, also one of a `GLOBAL` library, names nothing in this one.
+- **How long:** the server holds an object by a strong reference until the
+  client has released every result that carried it. It drops what is left when
+  the session ends: before it finalizes the last library of a connection, and
+  when a connection ends before it finalizes the libraries of that connection. It
+  uses and drops the objects only in the thread that runs the keywords, so that
+  objects that work only in the thread that made them can stay on the server.
+- **Pickles:** references are JSON and need no pickles. With `--no-pickles`, the
+  server neither unpickles nor pickles anything. With pickles, it pickles only
+  the objects that its libraries returned to decide what stays on the server,
+  which reads nothing that a client sent.
+
 ## Starting
 
 The server logs to stderr, whatever the log level of its clients. Once it

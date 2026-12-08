@@ -6,16 +6,20 @@ running Robot suite.
 
 import asyncio
 import datetime
+import gc
 import logging
 import pickle
+import weakref
 from collections.abc import Awaitable
 from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
+from value_types import Cart, Point, SlottedCart
 
 from jsonrpcpeer import JsonRpcErrorCode, JsonRpcResponseError
 from robot_jsonrpcremote_protocol import (
+    REF_KEY,
     ClientCapabilities,
     ExitParams,
     FinalizeLibraryParams,
@@ -24,6 +28,8 @@ from robot_jsonrpcremote_protocol import (
     InitializeParams,
     LibraryDefinition,
     LogLevel,
+    ReleasedReference,
+    ReleaseReferencesParams,
     RobotJsonRpcErrorCode,
     RunKeywordError,
     RunKeywordErrorMode,
@@ -31,8 +37,10 @@ from robot_jsonrpcremote_protocol import (
     ServerEndpoint,
     SetLogLevelParams,
     ShutdownParams,
+    UnknownReferenceError,
 )
 from robot_jsonrpcremote_server._endpoint import RobotServerEndpoint, _robot_log_level_to_protocol_level
+from robot_jsonrpcremote_server._references import SessionReferences
 from robot_jsonrpcremote_server._runner import KeywordFailedError, RobotRemoteContext, _shutting_down
 
 
@@ -49,6 +57,15 @@ class _StubContext:
 
     async def finalize_library(self, token: str, subscriber: Any = None) -> None:
         self.finalized.append(token)
+
+    # In place of the runner thread, the stub applies the references at once.
+    async def release_references(
+        self, references: SessionReferences, released: list[tuple[str, int]], subscriber: Any = None
+    ) -> None:
+        references.release(released)
+
+    async def drop_references(self, references: SessionReferences, end: bool = True, subscriber: Any = None) -> None:
+        references.drop_all(end)
 
 
 async def _initialized_endpoint(context: _StubContext, libraries: list[str] | None = None) -> RobotServerEndpoint:
@@ -480,3 +497,161 @@ async def test_log_level_comes_from_initialize_and_from_the_notification() -> No
 
     await endpoint.set_log_level(SetLogLevelParams(log_level="TRACE"))
     assert endpoint.log_level == "TRACE"
+
+
+# --- objects that the session keeps ---------------------------------------------------------------------------------
+
+
+def _release(reference: dict[str, Any], count: int = 1) -> ReleaseReferencesParams:
+    return ReleaseReferencesParams(references=[ReleasedReference(ref=reference[REF_KEY], count=count)])
+
+
+class _OrderContext(_StubContext):
+    """A stub that records whether the watched object was gone when the libraries were finalized."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.order: list[str] = []
+        self.watched: weakref.ref[Any] | None = None
+
+    async def drop_references(self, references: SessionReferences, end: bool = True, subscriber: Any = None) -> None:
+        self.order.append("drop")
+        await super().drop_references(references, end, subscriber)
+
+    async def finalize_library(self, token: str, subscriber: Any = None) -> None:
+        alive = self.watched is not None and self.watched() is not None
+        self.order.append("finalize with the object alive" if alive else "finalize")
+        await super().finalize_library(token, subscriber)
+
+
+async def test_the_objects_of_a_session_are_dropped_before_its_libraries_are_finalized() -> None:
+    context = _OrderContext()
+    endpoint = await _initialized_endpoint(context)
+    await endpoint.import_library(ImportLibraryParams(name="Lib"))
+    cart = Cart()
+    context.watched = weakref.ref(cart)
+    endpoint.value_format.encode(cart)
+    del cart
+
+    await endpoint.finalize_all()
+
+    assert context.order == ["drop", "finalize"]
+
+
+async def test_the_objects_of_a_session_are_dropped_before_its_last_library_is_finalized() -> None:
+    context = _OrderContext()
+    endpoint = await _initialized_endpoint(context)
+    imported = await endpoint.import_library(ImportLibraryParams(name="Lib"))
+    cart = Cart()
+    context.watched = weakref.ref(cart)
+    endpoint.value_format.encode(cart)
+    del cart
+
+    await endpoint.finalize_library(FinalizeLibraryParams(token=imported.token))
+
+    assert context.order == ["drop", "finalize"]
+    # The session goes on: a library that it imports next can keep objects again.
+    assert endpoint.value_format.encode(Cart())[REF_KEY]
+
+
+async def test_finalizing_a_library_that_is_not_the_last_keeps_the_objects() -> None:
+    context = _OrderContext()
+    endpoint = await _initialized_endpoint(context)
+    first = await endpoint.import_library(ImportLibraryParams(name="First"))
+    await endpoint.import_library(ImportLibraryParams(name="Second"))
+    cart = Cart()
+    context.watched = weakref.ref(cart)
+    reference = endpoint.value_format.encode(cart)
+
+    await endpoint.finalize_library(FinalizeLibraryParams(token=first.token))
+
+    assert context.order == ["finalize with the object alive"]
+    assert endpoint.value_format.decode({REF_KEY: reference[REF_KEY]}) is cart
+
+
+async def test_no_object_is_kept_after_the_connection_ended() -> None:
+    endpoint = await _initialized_endpoint(_StubContext())
+    endpoint.value_format.encode(Cart())
+
+    await endpoint.finalize_all()
+
+    assert len(endpoint.references) == 0
+    # A keyword that returns after the client has gone keeps nothing.
+    with pytest.raises(ConnectionError):
+        endpoint.value_format.encode(Cart())
+    assert len(endpoint.references) == 0
+
+
+async def test_a_result_that_fails_to_encode_counts_no_reference() -> None:
+    endpoint = await _initialized_endpoint(_StubContext())
+
+    # The cart travels as a reference, and the point fails, since a field is missing.
+    broken = Point(1, 2)
+    del broken.y
+    with pytest.raises(AttributeError):
+        endpoint.value_format.encode([Cart(), broken])
+
+    assert len(endpoint.references) == 0
+
+
+async def test_a_dropped_object_goes_without_the_cyclic_collector() -> None:
+    endpoint = await _initialized_endpoint(_StubContext())
+    deleted = SlottedCart.deleted
+    gc.disable()
+    try:
+        reference = endpoint.value_format.encode(SlottedCart())
+        await endpoint.release_references(_release(reference))
+        deleted_at_once = SlottedCart.deleted - deleted
+    finally:
+        gc.enable()
+
+    assert deleted_at_once == 1
+
+
+async def test_a_release_drops_an_object_sent_once() -> None:
+    endpoint = await _initialized_endpoint(_StubContext())
+    cart = Cart()
+    gone = weakref.ref(cart)
+    reference = endpoint.value_format.encode(cart)
+    del cart
+    assert gone() is not None
+
+    await endpoint.release_references(_release(reference))
+
+    assert gone() is None
+
+
+async def test_a_release_drops_an_object_without_weak_references() -> None:
+    endpoint = await _initialized_endpoint(_StubContext())
+    deleted = SlottedCart.deleted
+    reference = endpoint.value_format.encode(SlottedCart())
+    assert SlottedCart.deleted == deleted
+
+    await endpoint.release_references(_release(reference))
+
+    assert SlottedCart.deleted == deleted + 1
+
+
+async def test_an_object_sent_twice_survives_one_release() -> None:
+    endpoint = await _initialized_endpoint(_StubContext())
+    cart = Cart()
+    first = endpoint.value_format.encode(cart)
+    second = endpoint.value_format.encode([cart])[0]
+    assert second[REF_KEY] == first[REF_KEY]
+
+    await endpoint.release_references(_release(first))
+
+    assert endpoint.value_format.decode({REF_KEY: first[REF_KEY]}) is cart
+    await endpoint.release_references(_release(first))
+    with pytest.raises(UnknownReferenceError):
+        endpoint.value_format.decode({REF_KEY: first[REF_KEY]})
+
+
+async def test_an_unknown_release_is_ignored() -> None:
+    endpoint = await _initialized_endpoint(_StubContext())
+    cart = Cart()
+    reference = endpoint.value_format.encode(cart)
+
+    await endpoint.release_references(_release({REF_KEY: "unknown"}))
+
+    assert endpoint.value_format.decode({REF_KEY: reference[REF_KEY]}) is cart

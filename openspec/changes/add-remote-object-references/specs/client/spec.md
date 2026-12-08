@@ -70,6 +70,11 @@ A remote object that belongs to the session SHALL travel to the server as its re
 - **WHEN** a keyword declares its argument as `shop.Cart | None`, `shop` is installed on the client, and the keyword is called with a remote object for a `shop.Cart`
 - **THEN** the server gets the reference, and the keyword gets the cart
 
+#### Scenario: An argument that also takes a text
+
+- **WHEN** a keyword declares its argument as `str | shop.Cart`, and the suite passes a remote object for a `shop.Cart`
+- **THEN** the keyword gets the cart, not the text of the remote object
+
 #### Scenario: In a list, with and without pickles
 
 - **WHEN** a keyword without type hints is called with a list that holds a remote object, once with pickles agreed and once with `rpc_pickles=False`
@@ -109,30 +114,6 @@ When Python collects the last remote object for a reference, the client SHALL re
 
 - **WHEN** Python collects a remote object of a session that has ended
 - **THEN** the client sends nothing
-
-### Requirement: `rpc_collect_garbage` collects at the end of each test and suite
-
-The client SHALL accept `rpc_collect_garbage`, defaulting to false, as a boolean or as a text that Robot Framework converts to a boolean, and SHALL NOT forward it to the remote library. When it is true and the session holds remote objects, the client SHALL run Python's full garbage collection at the end of each test and each suite. Otherwise it SHALL run none of its own.
-
-#### Scenario: A test variable with the option
-
-- **WHEN** the library is imported with `rpc_collect_garbage=True`, and a test keeps a remote object only in its own variables
-- **THEN** a release of that reference reaches the server by the end of the test
-
-#### Scenario: By default
-
-- **WHEN** the library is imported without `rpc_collect_garbage`, and a test ends
-- **THEN** the client runs no garbage collection of its own
-
-#### Scenario: A session without remote objects
-
-- **WHEN** the library is imported with `rpc_collect_garbage=True`, and a test ends while the session holds no remote objects
-- **THEN** the client runs no garbage collection
-
-#### Scenario: The option is not forwarded
-
-- **WHEN** the library is imported with `rpc_collect_garbage=yes` and a named init argument for the remote library
-- **THEN** the remote library gets the init argument and not `rpc_collect_garbage`
 
 ### Requirement: References work without pickles
 
