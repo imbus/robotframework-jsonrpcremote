@@ -226,6 +226,36 @@ def test_other_subclasses_of_the_json_types_cannot_travel_without_pickles(value:
         WITHOUT_PICKLES.encode(value)
 
 
+class _GlobalsReader(pickle.Unpickler):
+    """Reads a pickle and records the globals that it names; a reference reads as ``None``."""
+
+    def __init__(self, raw: bytes) -> None:
+        super().__init__(io.BytesIO(raw))
+        self.names: set[tuple[str, str]] = set()
+
+    def find_class(self, module_name: str, name: str) -> Any:
+        self.names.add((module_name, name))
+        return super().find_class(module_name, name)
+
+    def persistent_load(self, pid: object) -> None:
+        return None
+
+
+@pytest.mark.parametrize("references", [False, True], ids=["plain", "with references"])
+def test_a_path_in_a_pickle_is_a_path_of_any_system(references: bool) -> None:
+    path = pathlib.Path("tmp", "x")
+    value_format = _server(True) if references else WITH_PICKLES
+
+    encoded = value_format.encode((path, Cart()) if references else (path, 1))
+
+    reader = _GlobalsReader(_pickle_in(encoded))
+    decoded = reader.load()
+    # PosixPath and WindowsPath exist only on their own systems; pathlib.Path makes the path of the receiver's.
+    assert ("pathlib", "Path") in reader.names
+    assert not {("pathlib", "PosixPath"), ("pathlib", "WindowsPath")} & reader.names
+    assert _same(decoded[0], path)
+
+
 def test_a_pickle_without_the_agreement_is_not_unpickled() -> None:
     # Unpickling it would import a module that does not exist.
     data: JsonValue = {PICKLED_KEY: b"cmodule_that_does_not_exist\nThing\n.".hex()}

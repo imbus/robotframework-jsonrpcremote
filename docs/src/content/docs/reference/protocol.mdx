@@ -122,7 +122,9 @@ shows how suites and libraries use them.
   with `pickle_protocol` in `robot/initialize`, and with the lower of the two
   protocols. A side that states no `pickle_protocol` reads no pickles: it gets
   none, and it refuses one that arrives. A server in another language states
-  none.
+  none. In a pickle, a path of the system, `PosixPath` or `WindowsPath`, is a
+  `pathlib.Path` of its form with `/`, as in typed JSON, so that the receiver
+  builds the path of its own system, also on another operating system.
 - An object that cannot travel as a value stays on the server, which sends a
   reference to it instead:
   `{"__ref__": "<text>", "type": "shop.Cart", "repr": "<Cart with 2 items>", "hash": 42, "operations": ["iter", "len"], "methods": ["add_item"]}`.

@@ -146,6 +146,12 @@ Found in the second review, with these fixes of the same review:
 - The client drains the server's log messages after an object request only in the threads whose messages Robot Framework takes, `LOGGING_THREADS`; other threads leave them for the next drain.
 - The caches by class, of the methods and operations, of own pickling and of the hints of fields, hold their classes weakly, so that classes made at run time, such as those of `unittest.mock`, do not pile up on a long-running server.
 
+### 10. A path in a pickle is a path of the receiver's system
+
+Found in the tests between machines: with pickles, a `pathlib.Path` without a declared type travelled as a pickle of `PosixPath` or `WindowsPath`, and the call failed on the other operating system with "cannot instantiate 'PosixPath' on your system". Without pickles, the typed form with `/` already worked.
+
+Every pickle of the protocol package now comes from `_PathPickler`, whose `dispatch_table` reduces these two classes to `pathlib.Path` of their form with `/`, as typed JSON writes them, and falls back to `copyreg.dispatch_table` through a `ChainMap`, so that reducers registered later still count. `_Pickler`, the pickler with references, derives from it. A subclass of a path keeps its own pickling, and `PurePosixPath` and `PureWindowsPath` exist on every system.
+
 ## Risks / Trade-offs
 
 - [Each attribute read and operation is a round trip; over a slow network, a loop that reads many attributes is slow] → Keywords that return lists or values in one result; the guide says that each read asks the server.

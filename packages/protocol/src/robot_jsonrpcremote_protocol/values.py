@@ -18,6 +18,7 @@ stand-in for the object, which travels back as its reference.
 
 import base64
 import binascii
+import collections
 import contextlib
 import copyreg
 import dataclasses
@@ -636,7 +637,30 @@ class _Value:
         self.trials: dict[int, tuple[object, bool]] = {}
 
 
-class _Pickler(pickle.Pickler):
+def _reduce_path(path: pathlib.Path) -> tuple[type[pathlib.Path], tuple[str]]:
+    """A concrete path in a pickle: ``pathlib.Path`` of its form with ``/``, as in typed JSON, so that the receiver
+    builds the path of its own system. ``PosixPath`` and ``WindowsPath`` exist only on their own systems."""
+    return (pathlib.Path, (path.as_posix(),))
+
+
+class _PathPickler(pickle.Pickler):
+    """A pickler that writes the concrete paths of a system as paths of any system, and everything else as pickle
+    does, with the reducers of ``copyreg`` registered also after this module was imported."""
+
+    # ``Any``: what a reducer gives is pickle's to read.
+    dispatch_table = collections.ChainMap[type, Callable[[Any], Any]](
+        {pathlib.PosixPath: _reduce_path, pathlib.WindowsPath: _reduce_path}, copyreg.dispatch_table
+    )
+
+
+def _dumps(value: object, protocol: int | None) -> bytes:
+    """``value`` as a pickle of ``_PathPickler``."""
+    file = io.BytesIO()
+    _PathPickler(file, protocol=protocol).dump(value)
+    return file.getvalue()
+
+
+class _Pickler(_PathPickler):
     """A pickler that writes references as persistent IDs.
 
     In the slow pass, it also tries each object without a form on its own, and keeps the ones that pickle cannot copy,
@@ -862,7 +886,7 @@ class ValueFormat:
         """
         references = self.references
         if references is None:
-            return {PICKLED_KEY: pickle.dumps(value, protocol=self.pickle_protocol).hex()}
+            return {PICKLED_KEY: _dumps(value, self.pickle_protocol).hex()}
         try:
             return {PICKLED_KEY: self._dump(value, state, slow=False).hex()}
         except Exception:
@@ -874,7 +898,7 @@ class ValueFormat:
     def _dump(self, value: object, state: _Value, slow: bool) -> bytes:
         if not slow and not state.found:
             # Nothing that needs a persistent ID so far: a value that travels without references costs what it did.
-            raw = pickle.dumps(value, protocol=self.pickle_protocol)
+            raw = _dumps(value, self.pickle_protocol)
             state.pickled = set()
             return raw
         file = io.BytesIO()
@@ -949,7 +973,7 @@ class ValueFormat:
         if known is not None:
             return known[1]
         try:
-            pickle.dumps(value, protocol=self.pickle_protocol)
+            _dumps(value, self.pickle_protocol)
             copies = True
         except Exception:
             copies = False

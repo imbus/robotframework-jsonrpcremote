@@ -98,6 +98,15 @@ The value in the result of `robot/get_attribute`, `robot/call_method` and `robot
 - **WHEN** pickles are agreed, and `iter` gives the iterator of a list
 - **THEN** the result holds the iterator as a pickle, with its items
 
+### Requirement: A path in a pickle is a path of the receiver's system
+
+In a pickle of the protocol package, a value of `pathlib.PosixPath` or `pathlib.WindowsPath` SHALL be `pathlib.Path` of its form with `/`, so that the receiver builds the path of its own system, since each of these classes exists only on its own operating system.
+
+#### Scenario: From Windows to Linux
+
+- **WHEN** a client on Windows sends `Path("tmp/x")` to a server on Linux, as a pickle
+- **THEN** the server gets `PosixPath("tmp/x")`, and the call does not fail
+
 ## MODIFIED Requirements
 
 ### Requirement: Values of a declared supported type travel in their form

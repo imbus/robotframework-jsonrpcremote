@@ -131,6 +131,10 @@ The Robot tests extend `atests/libraries/references_types.py` and `atests/librar
 - [x] 6.5 Keep the caches by class in `weakref.WeakKeyDictionary`s (design decision 9). Add `test_the_caches_by_class_let_their_classes_go`. Verify the failures in copies with a plain dict for each of the three.
 - [x] 6.6 Run the integration checks of section 4 again.
 
+## 7. Paths between operating systems
+
+- [x] 7.1 Pickle `PosixPath` and `WindowsPath` as `pathlib.Path` of their form with `/`, through `_PathPickler` for every pickle of the protocol package (design decision 10). Add `test_a_path_in_a_pickle_is_a_path_of_any_system`, without and with references, which reads the globals of the pickle. Say on the protocol page and in the guide that a path travels in a pickle as a path of the receiver's system. No Robot test: the behavior shows only between two operating systems. Verify the failures in copies without the reducers, with `_Pickler` on pickle's own pickler, and with `pickle.dumps` for a value without references; and check a path with and without pickles between the Windows VM, macOS and Linux, which failed with pickles before.
+
 ## Workflow follow-up
 
 - Run PlatynUI's BareMetal library with `use_mock=True` behind `robot-jsonrpcremote-server --stdio`, and check its documented uses: `${el.name}`, `${el.role}`, `${attr.value}`, `${attr.owner()}`, `IF ${el}` and `FOR ... IN @{el.children()}`.

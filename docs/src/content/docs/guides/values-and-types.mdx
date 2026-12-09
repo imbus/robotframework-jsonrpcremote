@@ -148,7 +148,8 @@ server; see [Objects that stay on the server](#objects-that-stay-on-the-server).
 Pickles are on by default. Client and server each state in `robot/initialize`
 the highest pickle protocol that they read, and use the lower one. A pickle
 carries any Python object whose class both sides can import, but only Python
-reads it.
+reads it. A path travels in it as a path of the receiver's system, so a client
+on Windows and a server on Linux or macOS can pass paths to each other.
 
 The server turns them off with `--no-pickles`, or with
 `ROBOT_JSONRPC_PICKLES=no` in its environment, and the client with
