@@ -6,6 +6,10 @@ declares none, it travels as a pickle of the whole value if both sides read pick
 that names its type in the key ``__type__``. Client and server have the same classes installed, in the same
 modules, so a class needs no description of its own: the name of its module and its qualified name are enough.
 
+A class can state its own form: it defines ``__json_form__(self)``, which gives the form, and the class method
+``__from_json_form__(cls, form)``, which builds an object from it (see ``HasJsonForm``). Its parts travel like the
+fields of a dataclass.
+
 An object that cannot travel as a value stays on the side that keeps objects, the server, which sends a reference to
 it in the key ``__ref__`` instead: without pickles, any object that is neither plain JSON nor typed JSON, and with
 pickles, an object that pickle cannot copy. Inside a pickle, a reference is a persistent ID. The other side gets a
@@ -28,7 +32,13 @@ import types
 import typing
 import uuid
 from collections import OrderedDict
-from typing import Any, Final
+from collections.abc import Callable, Container, Mapping
+from typing import Any, Final, Literal, NotRequired, Protocol, Self, TypedDict, overload
+
+from typing_extensions import TypeForm, TypeIs
+
+if typing.TYPE_CHECKING:
+    from _typeshed import DataclassInstance
 
 __all__ = [
     "NOT_DECLARED",
@@ -38,7 +48,10 @@ __all__ = [
     "REF_TYPE_KEY",
     "TYPE_KEY",
     "VALUE_KEY",
+    "HasJsonForm",
+    "JsonValue",
     "PickleNotAgreedError",
+    "ReferenceForm",
     "References",
     "UnknownReferenceError",
     "UnresolvedType",
@@ -59,6 +72,31 @@ REF_KEY: Final = "__ref__"
 # The keys that a reference from the server carries for the client: the name of the class and a text that shows it.
 REF_TYPE_KEY: Final = "type"
 REF_REPR_KEY: Final = "repr"
+
+
+# A reference: the text that the server issued for an object, and, from the server, the name of its class and a text
+# that shows it. A client sends back the text alone.
+ReferenceForm = TypedDict(
+    "ReferenceForm",
+    {"__ref__": str, "type": NotRequired[str], "repr": NotRequired[str]},
+)
+
+# A value as it travels: JSON. A reference travels as an object of the form ``ReferenceForm``.
+type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValue] | None
+
+
+class HasJsonForm[F](Protocol):
+    """A class that states its own form: ``F`` is what ``__json_form__`` gives and ``__from_json_form__`` takes.
+
+    The form is JSON whose parts can be any values that travel: typed values, values of other classes with a form,
+    and objects that stay on the server. ``__from_json_form__`` gets the form as the other side sent it, with its parts
+    decoded, so it checks what it gets and raises an exception for a form that it does not accept.
+    """
+
+    def __json_form__(self) -> F: ...
+
+    @classmethod
+    def __from_json_form__(cls, form: F) -> Self: ...
 
 
 class _NotDeclared:
@@ -91,7 +129,7 @@ class PickleNotAgreedError(ValueCannotTravelError):
 class ValueDoesNotFitError(ValueError):
     """A typed value that does not fit its type, whose class cannot be imported, or that names no supported kind."""
 
-    def __init__(self, type_name: str, value: Any, reason: str) -> None:
+    def __init__(self, type_name: str, value: object, reason: str) -> None:
         super().__init__(f"Value {value!r} cannot be converted to {type_name}: {reason}")
         self.type_name = type_name
         self.value = value
@@ -121,7 +159,7 @@ _ROBOT_TYPE_NAMES: Final[dict[type, str]] = {
 class UnknownReferenceError(ValueError):
     """A reference to no object that the session holds."""
 
-    def __init__(self, ref: Any) -> None:
+    def __init__(self, ref: object) -> None:
         super().__init__(f"The session holds no object for the reference {ref!r}.")
         self.ref = ref
 
@@ -197,8 +235,8 @@ def type_name(cls: type) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
-def resolve_type_name(name: str) -> Any:
-    """The type that ``name`` names, as ``type_name`` writes it; raises ``LookupError`` if there is none.
+def resolve_type_name(name: str) -> object:
+    """What ``name`` names, as ``type_name`` writes it, usually a class; raises ``LookupError`` if there is nothing.
 
     A dotted name is split from the right until a prefix imports as a module, and the rest is looked up as
     attributes, so ``mytypes.Outer.Inner`` tries ``mytypes.Outer`` and then ``mytypes``.
@@ -213,7 +251,7 @@ def resolve_type_name(name: str) -> Any:
     for split in range(len(parts) - 1, 0, -1):
         module_name = ".".join(parts[:split])
         try:
-            found: Any = importlib.import_module(module_name)
+            found: object = importlib.import_module(module_name)
         except ImportError as error:
             # The longest prefix that is no module gives the most precise message.
             failure = failure or error
@@ -227,24 +265,110 @@ def resolve_type_name(name: str) -> Any:
     raise LookupError(str(failure))
 
 
-def _is_dataclass_type(cls: Any) -> bool:
+def _is_dataclass_type(cls: object) -> "TypeIs[type[DataclassInstance]]":
     return isinstance(cls, type) and dataclasses.is_dataclass(cls)
 
 
-def _is_named_tuple_type(cls: Any) -> bool:
+def _is_named_tuple_type(cls: object) -> bool:
     return isinstance(cls, type) and issubclass(cls, tuple) and hasattr(cls, "_fields")
 
 
-def _is_enum_type(cls: Any) -> bool:
+def _is_enum_type(cls: object) -> TypeIs[type[enum.Enum]]:
     return isinstance(cls, type) and issubclass(cls, enum.Enum)
 
 
-def _is_built_from_typed_json(cls: Any) -> bool:
+def _has_own_form(cls: object) -> TypeIs[type[HasJsonForm[Any]]]:
+    """Whether ``cls`` states its own form, with both methods of the form protocol.
+
+    ``Any``: the form is whatever the class states, which only the class knows.
+    """
+    return (
+        isinstance(cls, type)
+        and callable(getattr(cls, "__json_form__", None))
+        and callable(getattr(cls, "__from_json_form__", None))
+    )
+
+
+def _is_built_from_typed_json(cls: object) -> bool:
     """Whether typed JSON builds values of ``cls``: the kinds that have a form."""
-    return _is_dataclass_type(cls) or _is_named_tuple_type(cls) or _is_enum_type(cls) or cls in _NAMES_OF_TYPES
+    return (
+        _is_dataclass_type(cls)
+        or _is_named_tuple_type(cls)
+        or _is_enum_type(cls)
+        or cls in _NAMES_OF_TYPES
+        or _has_own_form(cls)
+    )
 
 
-_HINTS: Final[dict[Any, dict[str, Any]]] = {}
+def _form_of[F](value: HasJsonForm[F]) -> F:
+    """The form that the class of ``value`` states for it; a ``TypeError`` that names the class if it fails."""
+    try:
+        return value.__json_form__()
+    except Exception as error:
+        name = type_name(type(value))
+        raise TypeError(f"The form of a value of {name!r} cannot be made: {type(error).__name__}: {error}") from None
+
+
+def _from_form[C: HasJsonForm[Any]](cls: type[C], form: object) -> C:
+    """Builds an object of ``cls`` from its form; what a pickle calls for an object that it holds by its form."""
+    return cls.__from_json_form__(form)
+
+
+def _is_flattened(cls: object) -> bool:
+    """Whether the fields of a value of ``cls`` sit next to ``__type__``, as those of a dataclass do."""
+    return _is_dataclass_type(cls) and not _has_own_form(cls)
+
+
+def _is_a(value: object, hint: object) -> bool:
+    """Whether ``value`` is of the type ``hint``, as far as a hint can be checked at run time.
+
+    A hint that cannot be checked, such as a type variable, a forward reference, a ``TypedDict`` or a protocol that
+    is not ``runtime_checkable``, takes any value. As in Python's typing, an ``int`` is also a ``float``.
+    """
+    if hint is Any or hint is object or hint is NOT_DECLARED:
+        return True
+    if hint is None or hint is type(None):
+        return value is None
+    origin, arguments = typing.get_origin(hint), typing.get_args(hint)
+    if origin is typing.Annotated:
+        return _is_a(value, arguments[0])
+    if origin in (typing.Union, types.UnionType):
+        return any(_is_a(value, member) for member in arguments)
+    if origin is Literal:
+        return any(type(value) is type(member) and value == member for member in arguments)
+    if hint is float:
+        return isinstance(value, (int, float))
+    cls = origin if origin is not None else hint
+    if not isinstance(cls, type):
+        return True
+    try:
+        if not isinstance(value, cls):
+            return False
+    except TypeError:
+        return True
+    if not arguments or _is_named_tuple_type(cls):
+        return True
+    if isinstance(value, tuple):
+        if len(arguments) == 2 and arguments[1] is Ellipsis:
+            return all(_is_a(item, arguments[0]) for item in value)
+        if arguments == ((),):
+            return not value
+        return len(value) == len(arguments) and all(_is_a(item, hint) for item, hint in zip(value, arguments))
+    if isinstance(value, Mapping) and len(arguments) == 2:
+        return all(_is_a(key, arguments[0]) and _is_a(item, arguments[1]) for key, item in value.items())
+    if isinstance(value, (list, set, frozenset)):
+        return all(_is_a(item, arguments[0]) for item in value)
+    return True
+
+
+def _hint_name(hint: object) -> str:
+    """The name of a declared type in a message, as the library definition writes it where it can."""
+    if isinstance(hint, type):
+        return type_name(hint)
+    return str(hint).replace("typing.", "")
+
+
+_HINTS: Final[dict[type, dict[str, object]]] = {}
 
 # The methods by which a class says itself how pickle copies its objects, with those of ``object``.
 _OBJECT_PICKLING: Final = tuple(
@@ -265,7 +389,7 @@ def _defines_own_pickling(cls: type) -> bool:
     return own
 
 
-def _hints(cls: Any) -> dict[str, Any]:
+def _hints(cls: type) -> dict[str, object]:
     """The type hints of the fields of ``cls``, kept once resolved; none if they cannot be resolved."""
     hints = _HINTS.get(cls)
     if hints is None:
@@ -277,7 +401,7 @@ def _hints(cls: Any) -> dict[str, Any]:
     return hints
 
 
-def _fixed(hint: Any) -> Any:
+def _fixed(hint: object) -> object:
     """The type that ``hint`` fixes, or ``NOT_DECLARED``: a union fixes only its one member other than ``None``."""
     if hint is NOT_DECLARED or hint is Any:
         return NOT_DECLARED
@@ -287,12 +411,12 @@ def _fixed(hint: Any) -> Any:
     return hint
 
 
-def _class_and_arguments(hint: Any) -> tuple[Any, tuple[Any, ...]]:
+def _class_and_arguments(hint: object) -> tuple[object, tuple[object, ...]]:
     origin = typing.get_origin(hint)
     return (origin if origin is not None else hint), typing.get_args(hint)
 
 
-def _item_hint(fixed: Any, container: type) -> Any:
+def _item_hint(fixed: object, container: type) -> object:
     """The declared type of the items of a list or of the values of a dict, if ``fixed`` declares one."""
     cls, arguments = _class_and_arguments(fixed)
     if not isinstance(cls, type) or not issubclass(container, cls) or not arguments:
@@ -302,7 +426,7 @@ def _item_hint(fixed: Any, container: type) -> Any:
     return arguments[0]
 
 
-def _has_marker(value: dict[Any, Any]) -> bool:
+def _has_marker(value: Container[object]) -> bool:
     return PICKLED_KEY in value or TYPE_KEY in value or REF_KEY in value
 
 
@@ -310,14 +434,40 @@ class _NeedsPickleError(Exception):
     """A part of a value needs a pickle; the whole value is pickled then."""
 
 
-# Returned by the declared paths when the declared type gives no form for the value.
-_NO_FORM: Final = object()
+class _NoForm(enum.Enum):
+    """Returned by the declared paths when the declared type gives no form for the value."""
+
+    NO_FORM = enum.auto()
+
+
+_NO_FORM: Final = _NoForm.NO_FORM
 
 # The types of the values that JSON holds.
 _JSON_KINDS: Final = frozenset((type(None), str, bool, int, float, list, dict))
 
 
-def reference_to(text: str, value: Any) -> dict[str, Any]:
+def _as_json(reference: ReferenceForm) -> dict[str, JsonValue]:
+    """``reference`` as the JSON object that it travels as; it holds texts only."""
+    return typing.cast(dict[str, JsonValue], reference)
+
+
+def _reference_in(data: Mapping[str, object]) -> ReferenceForm:
+    """The reference that ``data``, an object with the key ``__ref__``, stands for; the keys of the server that are
+    no texts are left out, a text of the reference that is none is unknown."""
+    text = data[REF_KEY]
+    if type(text) is not str:
+        raise UnknownReferenceError(text)
+    reference: ReferenceForm = {REF_KEY: text}
+    kind = data.get(REF_TYPE_KEY)
+    if type(kind) is str:
+        reference[REF_TYPE_KEY] = kind
+    shown = data.get(REF_REPR_KEY)
+    if type(shown) is str:
+        reference[REF_REPR_KEY] = shown
+    return reference
+
+
+def reference_to(text: str, value: object) -> ReferenceForm:
     """The reference with ``text`` that the side that keeps ``value`` sends: with the name of its class and its repr."""
     name = type_name(type(value))
     try:
@@ -327,37 +477,38 @@ def reference_to(text: str, value: Any) -> dict[str, Any]:
     return {REF_KEY: text, REF_TYPE_KEY: name, REF_REPR_KEY: shown}
 
 
-class References:
+class References[C]:
     """The references of one session, which each side gives its value format.
 
     The side that keeps objects, the server, sends a reference instead of an object that cannot travel as a value, and
     gets the object back for it. The other side, the client, gets a stand-in for each reference, which travels back as
     that reference. This base keeps nothing and resolves no reference; each side overrides what it does.
 
-    ``carried`` holds the references of one value, by their texts, as the side adds them while it encodes or decodes
-    that value. Once the value is done, the value format hands it to ``count``, so that a value counts once for each
-    reference in it.
+    ``carried`` holds what a side carries for each reference of one value, ``C``, by the text of the reference, as
+    the side adds it while it encodes or decodes that value: the server its entries, the client its remote objects.
+    Once the value is done, the value format hands it to ``count``, so that a value counts once for each reference in
+    it.
     """
 
     #: Whether this side keeps the objects that cannot travel as values, and sends references to them.
     keeps: bool = False
 
-    def reference_of(self, value: Any) -> dict[str, Any] | None:
+    def reference_of(self, value: object) -> ReferenceForm | None:
         """The reference that ``value`` travels as, if it is the stand-in for an object of the other side."""
         return None
 
-    def keep(self, value: Any, carried: dict[str, Any]) -> dict[str, Any]:
+    def keep(self, value: object, carried: dict[str, C]) -> ReferenceForm:
         """Keep ``value``, add it to ``carried``, and give the reference to it."""
         raise TypeError("this side keeps no objects")
 
-    def resolve(self, data: dict[str, Any], carried: dict[str, Any]) -> Any:
+    def resolve(self, data: ReferenceForm, carried: dict[str, C]) -> object:
         """What the reference ``data`` stands for; ``UnknownReferenceError`` if the session holds nothing for it."""
         raise UnknownReferenceError(data[REF_KEY])
 
-    def count(self, carried: dict[str, Any]) -> None:
+    def count(self, carried: dict[str, C]) -> None:
         """A value that carried the references of ``carried`` was encoded in full, or decoded."""
 
-    def discard(self, carried: dict[str, Any]) -> None:
+    def discard(self, carried: dict[str, C]) -> None:
         """Encoding a value failed, so the references of ``carried`` count nothing for it."""
 
 
@@ -367,19 +518,21 @@ class _Value:
     __slots__ = ("carried", "found", "pickled", "trials")
 
     def __init__(self) -> None:
+        # What the side carries for each reference; ``Any``: the value format only hands it to the references.
         self.carried: dict[str, Any] = {}
         # The texts of the references in the pickle that is sent, if the value is one.
         self.pickled: set[str] = set()
         # The references found so far while encoding, by the identity of their objects, with the objects.
-        self.found: dict[int, tuple[Any, dict[str, Any]]] = {}
+        self.found: dict[int, tuple[object, ReferenceForm]] = {}
         # Whether pickle copies an object on its own, by the identity of the object, with the object.
-        self.trials: dict[int, tuple[Any, bool]] = {}
+        self.trials: dict[int, tuple[object, bool]] = {}
 
 
 class _Pickler(pickle.Pickler):
     """A pickler that writes references as persistent IDs.
 
-    In the slow pass, it also tries each object without a form on its own, and keeps the ones that pickle cannot copy.
+    In the slow pass, it also tries each object without a form on its own, and keeps the ones that pickle cannot copy,
+    and it pickles an object that pickle cannot copy but whose class states its own form by that form.
     """
 
     def __init__(self, file: io.BytesIO, value_format: "ValueFormat", value: _Value, slow: bool) -> None:
@@ -390,31 +543,41 @@ class _Pickler(pickle.Pickler):
         # The texts of the references that this pickle holds.
         self.written: set[str] = set()
 
-    def persistent_id(self, obj: Any) -> Any:
+    def persistent_id(self, obj: object) -> ReferenceForm | None:
         reference = self._format._persistent_id(obj, self._value, self._slow)
         if reference is not None:
             self.written.add(reference[REF_KEY])
         return reference
 
+    def reducer_override(
+        self, obj: object
+    ) -> tuple[Callable[..., object], tuple[object, ...]] | types.NotImplementedType:
+        # In the slow pass, an object that pickle cannot copy travels by its form, if its class states one.
+        kind = type(obj)
+        if self._slow and _has_own_form(kind) and self._format._cannot_reduce(obj):
+            return (_from_form, (kind, _form_of(typing.cast(HasJsonForm[object], obj))))
+        # mypy takes ``NotImplemented`` for ``Any`` outside the operator methods.
+        return NotImplemented  # type: ignore[no-any-return]
+
 
 class _Unpickler(pickle.Unpickler):
     """An unpickler that turns each persistent ID into what its reference stands for."""
 
-    def __init__(self, file: io.BytesIO, references: References, value: _Value) -> None:
+    def __init__(self, file: io.BytesIO, references: References[Any], value: _Value) -> None:
         super().__init__(file)
         self._references = references
         self._value = value
 
-    def persistent_load(self, pid: Any) -> Any:
+    def persistent_load(self, pid: object) -> object:
         if type(pid) is not dict or REF_KEY not in pid:
             raise pickle.UnpicklingError(f"A persistent ID is a reference, not {pid!r}.")
-        return _resolve(self._references, pid, self._value)
+        return _resolve(self._references, _reference_in(pid), self._value)
 
 
-def _references_in(encoded: Any) -> set[str]:
+def _references_in(encoded: JsonValue) -> set[str]:
     """The texts of the references in ``encoded``, a value in its JSON form."""
     found: set[str] = set()
-    pending = [encoded]
+    pending: list[object] = [encoded]
     while pending:
         item = pending.pop()
         if type(item) is list:
@@ -427,10 +590,9 @@ def _references_in(encoded: Any) -> set[str]:
     return found
 
 
-def _resolve(references: References | None, data: dict[str, Any], value: _Value) -> Any:
-    ref = data[REF_KEY]
-    if references is None or type(ref) is not str:
-        raise UnknownReferenceError(ref)
+def _resolve(references: References[Any] | None, data: ReferenceForm, value: _Value) -> object:
+    if references is None:
+        raise UnknownReferenceError(data[REF_KEY])
     return references.resolve(data, value.carried)
 
 
@@ -440,18 +602,21 @@ class ValueFormat:
     references of the session, if it has any.
 
     ``dict_types`` are types that travel as dicts, such as Robot Framework's ``DotDict``; they arrive as plain
-    dicts. ``declared`` is the Python type hint of the place of a value, or ``NOT_DECLARED``.
+    dicts. ``declared`` is the type hint of the place of a value, such as ``Point`` or ``list[Point] | None``, or
+    ``NOT_DECLARED``. ``references`` is ``References[Any]``: the value format does not look into what a side carries
+    for a reference.
     """
 
     pickle_protocol: int | None = None
     dict_types: tuple[type, ...] = ()
-    references: References | None = None
+    references: References[Any] | None = None
 
     @property
     def pickles(self) -> bool:
         return self.pickle_protocol is not None
 
-    def encode(self, value: Any, declared: Any = NOT_DECLARED) -> Any:
+    def encode(self, value: object, declared: TypeForm[object] | _NotDeclared = NOT_DECLARED) -> JsonValue:
+        """``value`` as it travels, for the place that declares ``declared``."""
         state = _Value()
         try:
             encoded = self._encode_whole(value, declared, state)
@@ -469,22 +634,49 @@ class ValueFormat:
                 self.references.count({text: kept for text, kept in state.carried.items() if text in sent})
         return encoded
 
-    def decode(self, data: Any, declared: Any = NOT_DECLARED) -> Any:
+    @overload
+    def decode(self, data: JsonValue) -> object: ...
+
+    @overload
+    def decode[T](self, data: JsonValue, declared: TypeForm[T], *, check: Literal[True] = True) -> T: ...
+
+    @overload
+    def decode(
+        self, data: JsonValue, declared: TypeForm[object] | _NotDeclared, *, check: Literal[False]
+    ) -> object: ...
+
+    def decode(
+        self, data: JsonValue, declared: TypeForm[object] | _NotDeclared = NOT_DECLARED, *, check: bool = True
+    ) -> object:
+        """The value that ``data`` stands for, built by ``declared`` where that is a kind with a form.
+
+        With ``check``, a value that is not of the declared type fails with ``ValueDoesNotFitError``, so that the
+        caller gets what it declared. Without it, decoding leaves what it does not build as it arrived, and a
+        reference gives what it stands for whatever the place declares: Robot Framework converts such values later,
+        as client and server let it.
+        """
         state = _Value()
         try:
             if type(data) is dict and PICKLED_KEY in data:
                 if not self.pickles:
                     raise PickleNotAgreedError
-                return self._unpickle(bytes.fromhex(data[PICKLED_KEY]), state)
-            return self._decode(data, declared, state)
+                pickled = data[PICKLED_KEY]
+                if type(pickled) is not str:
+                    raise ValueDoesNotFitError("pickle", data, "a pickle is a text of hexadecimal digits")
+                value = self._unpickle(bytes.fromhex(pickled), state)
+            else:
+                value = self._decode(data, declared, state)
         finally:
             # Also when decoding fails: the other side counted the value when it sent it.
             if self.references is not None and state.carried:
                 self.references.count(state.carried)
+        if check and not _is_a(value, declared):
+            raise ValueDoesNotFitError(_hint_name(declared), data, f"it is of type {type_name(type(value))!r}")
+        return value
 
     # --- encoding ---------------------------------------------------------------------------------------------
 
-    def _encode_whole(self, value: Any, declared: Any, state: _Value) -> Any:
+    def _encode_whole(self, value: object, declared: object, state: _Value) -> JsonValue:
         try:
             return self._encode(value, declared, state)
         except _NeedsPickleError:
@@ -492,7 +684,7 @@ class ValueFormat:
         # Outside the handler, so that a failure has no context that holds the parts of the value.
         return self._pickle(value, state)
 
-    def _pickle(self, value: Any, state: _Value) -> Any:
+    def _pickle(self, value: object, state: _Value) -> JsonValue:
         """``value`` as one pickle, with the references in it as persistent IDs; a reference if it is one itself.
 
         A pickle is only ever a whole value, since it is only unpacked at the top level. The fast pass pickles the
@@ -507,10 +699,10 @@ class ValueFormat:
         except Exception:
             pass
         if references.keeps and self._stays_whole(value, state):
-            return self._keep(value, state)
+            return _as_json(self._keep(value, state))
         return {PICKLED_KEY: self._dump(value, state, slow=True).hex()}
 
-    def _dump(self, value: Any, state: _Value, slow: bool) -> bytes:
+    def _dump(self, value: object, state: _Value, slow: bool) -> bytes:
         if not slow and not state.found:
             # Nothing that needs a persistent ID so far: a value that travels without references costs what it did.
             raw = pickle.dumps(value, protocol=self.pickle_protocol)
@@ -522,7 +714,7 @@ class ValueFormat:
         state.pickled = pickler.written
         return file.getvalue()
 
-    def _persistent_id(self, obj: Any, state: _Value, slow: bool) -> Any:
+    def _persistent_id(self, obj: object, state: _Value, slow: bool) -> ReferenceForm | None:
         found = state.found.get(id(obj))
         if found is not None:
             return found[1]
@@ -535,7 +727,7 @@ class ValueFormat:
             return self._keep(obj, state)
         return None
 
-    def _stays_whole(self, obj: Any, state: _Value) -> bool:
+    def _stays_whole(self, obj: object, state: _Value) -> bool:
         """With pickles, whether ``obj`` stays on the server as a whole.
 
         So does an object without a form that pickle fails on itself, or whose class leaves its pickling to pickle's
@@ -549,14 +741,14 @@ class ValueFormat:
             return True
         return not _defines_own_pickling(type(obj)) and not self._pickles_alone(obj, state)
 
-    def _keep(self, value: Any, state: _Value) -> dict[str, Any]:
+    def _keep(self, value: object, state: _Value) -> ReferenceForm:
         references = self.references
         assert references is not None
         reference = references.keep(value, state.carried)
         state.found[id(value)] = (value, reference)
         return reference
 
-    def _has_form(self, value: Any) -> bool:
+    def _has_form(self, value: object) -> bool:
         """Whether ``value`` is plain JSON or of a kind with a form, which is taken apart instead of kept whole."""
         kind = type(value)
         return (
@@ -566,7 +758,7 @@ class ValueFormat:
             or _is_built_from_typed_json(kind)
         )
 
-    def _cannot_reduce(self, value: Any) -> bool:
+    def _cannot_reduce(self, value: object) -> bool:
         """The cheap check: whether pickle fails on ``value`` itself, as for an extension type without pickle support.
 
         Pickle copies functions and classes by their names, and the types of ``copyreg`` through their reducers,
@@ -576,13 +768,13 @@ class ValueFormat:
         if kind is types.FunctionType or isinstance(value, type) or kind in copyreg.dispatch_table:
             return False
         try:
-            value.__reduce_ex__(self.pickle_protocol)
+            value.__reduce_ex__(self.pickle_protocol if self.pickle_protocol is not None else pickle.HIGHEST_PROTOCOL)
         except Exception:
             # Usually a TypeError; a class's own pickling may refuse with any error, as ctypes does with a ValueError.
             return True
         return False
 
-    def _pickles_alone(self, value: Any, state: _Value) -> bool:
+    def _pickles_alone(self, value: object, state: _Value) -> bool:
         """Whether pickle copies ``value`` on its own, tried once per object of a value."""
         known = state.trials.get(id(value))
         if known is not None:
@@ -595,87 +787,94 @@ class ValueFormat:
         state.trials[id(value)] = (value, copies)
         return copies
 
-    def _is_dict(self, value: Any) -> bool:
+    def _is_dict(self, value: object) -> TypeIs[Mapping[Any, object]]:
         return type(value) is dict or type(value) in self.dict_types
 
-    def _encode(self, value: Any, declared: Any, state: _Value) -> Any:
-        kind = type(value)
-        if value is None or kind is str or kind is bool or kind is int or (kind is float and math.isfinite(value)):
+    def _encode(self, value: object, declared: object, state: _Value) -> JsonValue:
+        if value is None or type(value) is str or type(value) is bool or type(value) is int:
+            return typing.cast(JsonValue, value)
+        if type(value) is float and math.isfinite(value):
             return value
+        kind = type(value)
         references = self.references
         if references is not None:
             reference = references.reference_of(value)
             if reference is not None:
                 state.found[id(value)] = (value, reference)
-                return reference
+                return _as_json(reference)
         fixed = _fixed(declared)
-        if kind is list:
+        if isinstance(value, list) and kind is list:
             return [self._encode(item, _item_hint(fixed, list), state) for item in value]
-        if self._is_dict(value) and all(type(key) is str for key in value) and not _has_marker(value):
+        if self._is_dict(value) and _has_text_keys(value) and not _has_marker(value):
             return {key: self._encode(item, _item_hint(fixed, dict), state) for key, item in value.items()}
         if fixed is not NOT_DECLARED:
             form = self._declared_form(value, fixed, state)
             if form is not _NO_FORM:
+                if _has_own_form(kind) and (form is None or (type(form) is dict and _has_marker(form))):
+                    # The receiver would read the form as what it is, not as the declared class: name the class.
+                    return {TYPE_KEY: type_name(kind), VALUE_KEY: form}
                 return form
         keeps = references is not None and references.keeps
         if self.pickles:
+            if _has_own_form(kind) and self._cannot_reduce(value):
+                # Pickle cannot copy it, but its form carries it, with pickles or without.
+                return self._tagged(value, state)
             if keeps and not self._has_form(value) and self._cannot_reduce(value):
                 # The cheap check: an object that pickle fails on itself stays on the server at once.
-                return self._keep(value, state)
+                return _as_json(self._keep(value, state))
             raise _NeedsPickleError
         if keeps and not self._has_form(value):
             # Without pickles, whatever is neither plain JSON nor typed JSON stays on the server.
-            return self._keep(value, state)
+            return _as_json(self._keep(value, state))
         try:
             return self._tagged(value, state)
         except ValueCannotTravelError:
             if not keeps:
                 raise
         # Such as a dict with the key of a marker, which no typed JSON holds either.
-        return self._keep(value, state)
+        return _as_json(self._keep(value, state))
 
-    def _declared_form(self, value: Any, fixed: Any, state: _Value) -> Any:
+    def _declared_form(self, value: object, fixed: object, state: _Value) -> JsonValue | _NoForm:
         """The form of ``value`` for the declared type ``fixed``, or ``_NO_FORM`` if it is not of that type."""
         cls, arguments = _class_and_arguments(fixed)
         if not isinstance(cls, type):
             return _NO_FORM
-        kind = type(value)
         if cls is pathlib.Path:
             return value.as_posix() if isinstance(value, pathlib.Path) else _NO_FORM
-        if cls is dict and self._is_dict(value):
-            kind = dict
-        if kind is not cls:
+        if not (type(value) is cls or (cls is dict and self._is_dict(value))):
             return _NO_FORM
+        # From here on, ``value`` is of the class ``cls`` itself; each branch states what that means for mypy.
+        if _has_own_form(cls):
+            # The class's own form comes first; its parts travel like the fields of a dataclass without types.
+            return self._encode(_form_of(typing.cast(HasJsonForm[object], value)), NOT_DECLARED, state)
         if _is_dataclass_type(cls):
             field_hints = _hints(cls)
             return {
                 field.name: self._encode(getattr(value, field.name), field_hints.get(field.name, NOT_DECLARED), state)
-                for field in dataclasses.fields(value)
+                for field in dataclasses.fields(cls)
             }
-        if _is_named_tuple_type(cls):
+        if _is_named_tuple_type(cls) and isinstance(value, tuple):
             field_hints = _hints(cls)
-            return [
-                self._encode(item, field_hints.get(name, NOT_DECLARED), state)
-                for name, item in zip(value._fields, value)
-            ]
-        if _is_enum_type(cls):
+            names: tuple[str, ...] = getattr(cls, "_fields")
+            return [self._encode(item, field_hints.get(name, NOT_DECLARED), state) for name, item in zip(names, value)]
+        if isinstance(value, enum.Enum):
             return value.name
-        if cls is float:
+        if isinstance(value, float):
             return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
-        if cls is tuple:
+        if isinstance(value, tuple):
             if len(arguments) == 2 and arguments[1] is Ellipsis:
-                item_hints: list[Any] = [arguments[0]] * len(value)
+                item_hints: list[object] = [arguments[0]] * len(value)
             elif arguments and arguments != ((),):
                 item_hints = list(arguments)
             else:
                 item_hints = [NOT_DECLARED] * len(value)
             return [self._encode(item, hint, state) for item, hint in zip(value, item_hints, strict=False)]
-        if cls is set or cls is frozenset:
+        if isinstance(value, (set, frozenset)):
             item = arguments[0] if arguments else NOT_DECLARED
             return [self._encode(member, item, state) for member in value]
-        if cls is dict or cls is OrderedDict:
+        if isinstance(value, Mapping):
             key_hint, value_hint = arguments if len(arguments) == 2 else (NOT_DECLARED, NOT_DECLARED)
-            if all(type(key) is str for key in value):
+            if _has_text_keys(value):
                 if _has_marker(value):
                     return _NO_FORM
                 return {key: self._encode(item, value_hint, state) for key, item in value.items()}
@@ -683,43 +882,46 @@ class ValueFormat:
                 [self._encode(key, key_hint, state), self._encode(item, value_hint, state)]
                 for key, item in value.items()
             ]
-        if cls in (datetime.datetime, datetime.date, datetime.time):
+        if cls in (datetime.datetime, datetime.date, datetime.time) and isinstance(
+            value, (datetime.date, datetime.time)
+        ):
             return value.isoformat()
-        if cls is datetime.timedelta:
+        if isinstance(value, datetime.timedelta):
             return value.total_seconds()
-        if cls is decimal.Decimal or cls is uuid.UUID:
+        if isinstance(value, (decimal.Decimal, uuid.UUID)):
             return str(value)
-        if cls is bytes or cls is bytearray:
+        if isinstance(value, (bytes, bytearray)):
             return base64.b64encode(value).decode("ascii")
         return _NO_FORM
 
-    def _tagged(self, value: Any, state: _Value) -> Any:
+    def _tagged(self, value: object, state: _Value) -> JsonValue:
         """``value`` as typed JSON that names its type, where its place declares none and no pickles are agreed."""
-        cls = pathlib.Path if isinstance(value, pathlib.Path) else type(value)
+        cls: type = pathlib.Path if isinstance(value, pathlib.Path) else type(value)
         if self._is_dict(value):
             cls = dict
         form = self._declared_form(value, cls, state) if _is_built_from_typed_json(cls) else _NO_FORM
         if form is _NO_FORM:
             name = type_name(type(value))
             raise ValueCannotTravelError(f"A value of type {name!r} is not JSON, and no pickles are agreed.", name)
-        if _is_dataclass_type(cls):
-            return {TYPE_KEY: type_name(cls), **typing.cast(dict[str, Any], form)}
+        if _is_flattened(cls) and isinstance(form, dict):
+            return {TYPE_KEY: type_name(cls), **form}
+        # A form of a class's own can be a scalar or an array, so it is not flattened as a dataclass is.
         return {TYPE_KEY: type_name(cls), VALUE_KEY: form}
 
     # --- decoding ---------------------------------------------------------------------------------------------
 
-    def _unpickle(self, raw: bytes, state: _Value) -> Any:
+    def _unpickle(self, raw: bytes, state: _Value) -> object:
         if self.references is None:
             return pickle.loads(raw)
         return _Unpickler(io.BytesIO(raw), self.references, state).load()
 
-    def _decode(self, data: Any, declared: Any, state: _Value) -> Any:
+    def _decode(self, data: JsonValue, declared: object, state: _Value) -> object:
         if data is None:
             return None
-        if type(data) is dict:
+        if isinstance(data, dict):
             if REF_KEY in data:
                 # Before any declared type: a reference stands for an object, whatever the place declares.
-                return _resolve(self.references, data, state)
+                return _resolve(self.references, _reference_in(data), state)
             if TYPE_KEY in data:
                 return self._decode_tagged(data, state)
             if PICKLED_KEY in data:
@@ -729,13 +931,13 @@ class ValueFormat:
             built = self._decode_declared(data, fixed, state)
             if built is not _NO_FORM:
                 return built
-        if type(data) is list:
+        if isinstance(data, list):
             return [self._decode(item, NOT_DECLARED, state) for item in data]
-        if type(data) is dict:
+        if isinstance(data, dict):
             return {key: self._decode(item, NOT_DECLARED, state) for key, item in data.items()}
         return data
 
-    def _decode_tagged(self, data: dict[str, Any], state: _Value) -> Any:
+    def _decode_tagged(self, data: Mapping[str, JsonValue], state: _Value) -> object:
         name = data[TYPE_KEY]
         if type(name) is not str:
             raise ValueDoesNotFitError(repr(name), data, "the name of a type is a text")
@@ -743,18 +945,21 @@ class ValueFormat:
             cls = resolve_type_name(name)
         except LookupError as error:
             raise ValueDoesNotFitError(name, data, f"it cannot be imported: {error}") from None
-        if not _is_built_from_typed_json(cls):
+        if not isinstance(cls, type) or not _is_built_from_typed_json(cls):
             raise ValueDoesNotFitError(
-                name, data, "typed JSON builds only dataclasses, enums, named tuples and the types of the protocol"
+                name,
+                data,
+                "typed JSON builds only dataclasses, enums, named tuples, the types of the protocol and classes "
+                "with a form of their own",
             )
-        if _is_dataclass_type(cls):
+        if _is_flattened(cls):
             return self._decode_dataclass({key: item for key, item in data.items() if key != TYPE_KEY}, cls, state)
         if VALUE_KEY not in data:
             raise ValueDoesNotFitError(name, data, f"its form is missing in the key {VALUE_KEY!r}")
         built = self._decode_declared(data[VALUE_KEY], cls, state)
         return data[VALUE_KEY] if built is _NO_FORM else built
 
-    def _decode_declared(self, data: Any, fixed: Any, state: _Value) -> Any:
+    def _decode_declared(self, data: JsonValue, fixed: object, state: _Value) -> object:
         """The value of ``data`` for the declared type ``fixed``, or ``_NO_FORM`` if that type builds nothing."""
         cls, arguments = _class_and_arguments(fixed)
         if not isinstance(cls, type):
@@ -766,6 +971,13 @@ class ValueFormat:
         def does_not_fit(reason: str) -> ValueDoesNotFitError:
             return ValueDoesNotFitError(name, data, reason)
 
+        if _has_own_form(cls):
+            # The parts first, as the fields of a dataclass without types; only the class builds itself from them.
+            parts = self._decode(data, NOT_DECLARED, state)
+            try:
+                return cls.__from_json_form__(parts)
+            except Exception as error:
+                raise does_not_fit(str(error) or type(error).__name__) from None
         if cls is list or cls is dict:
             # Plain JSON kinds: a form that is no list or dict stays as it is.
             return self._decode_container(data, cls, arguments, state)
@@ -774,44 +986,48 @@ class ValueFormat:
         if not _is_built_from_typed_json(cls):
             return _NO_FORM
         if _is_dataclass_type(cls):
-            if type(data) is not dict:
+            if not isinstance(data, dict):
                 raise does_not_fit("its form is an object with its fields")
             return self._decode_dataclass(data, cls, state)
         if _is_named_tuple_type(cls):
-            named_tuple: Any = cls
-            fields: tuple[str, ...] = named_tuple._fields
-            if type(data) is not list or len(data) != len(fields):
+            fields: tuple[str, ...] = getattr(cls, "_fields")
+            if not isinstance(data, list) or len(data) != len(fields):
                 raise does_not_fit(f"its form is an array of {len(fields)} items")
             field_hints = _hints(cls)
-            items = (
+            items = [
                 self._decode(item, field_hints.get(field, NOT_DECLARED), state) for field, item in zip(fields, data)
-            )
-            return named_tuple(*items)
+            ]
+            return cls(*items)
         if _is_enum_type(cls):
             if type(data) is not str:
                 raise does_not_fit("its form is the name of a member")
             try:
-                return typing.cast(type[enum.Enum], cls)[data]
+                return cls[data]
             except KeyError:
                 raise does_not_fit(f"{name} has no member {data!r}") from None
         if cls is tuple or cls is set or cls is frozenset:
-            if type(data) is not list:
+            if not isinstance(data, list):
                 raise does_not_fit("its form is an array")
             if cls is tuple and len(arguments) == 2 and arguments[1] is Ellipsis:
-                hints_of_items: list[Any] = [arguments[0]] * len(data)
+                hints_of_items: list[object] = [arguments[0]] * len(data)
             elif cls is tuple and arguments and arguments != ((),):
                 if len(arguments) != len(data):
                     raise does_not_fit(f"its form is an array of {len(arguments)} items")
                 hints_of_items = list(arguments)
             else:
                 hints_of_items = [arguments[0] if arguments else NOT_DECLARED] * len(data)
-            return cls(self._decode(item, hint, state) for item, hint in zip(data, hints_of_items))
+            items = [self._decode(item, hint, state) for item, hint in zip(data, hints_of_items)]
+            return tuple(items) if cls is tuple else (set(items) if cls is set else frozenset(items))
         if cls is OrderedDict:
             built = self._decode_container(data, dict, arguments, state)
-            if built is _NO_FORM:
+            if not isinstance(built, dict):
                 raise does_not_fit("its form is an object or an array of pairs")
             return OrderedDict(built)
-        if type(data) is not str and cls is not datetime.timedelta:
+        if cls is datetime.timedelta:
+            if type(data) is not int and type(data) is not float:
+                raise does_not_fit("its form is a number of seconds")
+            return datetime.timedelta(seconds=data)
+        if type(data) is not str:
             raise does_not_fit("its form is a text")
         try:
             if cls is datetime.datetime:
@@ -820,16 +1036,14 @@ class ValueFormat:
                 return datetime.date.fromisoformat(data)
             if cls is datetime.time:
                 return datetime.time.fromisoformat(data)
-            if cls is datetime.timedelta:
-                if type(data) not in (int, float):
-                    raise does_not_fit("its form is a number of seconds")
-                return datetime.timedelta(seconds=typing.cast(float, data))
             if cls is decimal.Decimal:
                 return decimal.Decimal(data)
             if cls is uuid.UUID:
                 return uuid.UUID(data)
-            if cls is bytes or cls is bytearray:
-                return cls(base64.b64decode(data, validate=True))
+            if cls is bytes:
+                return base64.b64decode(data, validate=True)
+            if cls is bytearray:
+                return bytearray(base64.b64decode(data, validate=True))
             if cls is pathlib.Path:
                 return pathlib.Path(data)
         except (ValueError, decimal.InvalidOperation, binascii.Error) as error:
@@ -838,20 +1052,21 @@ class ValueFormat:
             raise does_not_fit(str(error) or type(error).__name__) from None
         return _NO_FORM
 
-    def _decode_container(self, data: Any, cls: type, arguments: tuple[Any, ...], state: _Value) -> Any:
+    def _decode_container(self, data: JsonValue, cls: type, arguments: tuple[object, ...], state: _Value) -> object:
         if cls is list:
-            if type(data) is not list:
+            if not isinstance(data, list):
                 return _NO_FORM
             item = arguments[0] if arguments else NOT_DECLARED
             return [self._decode(member, item, state) for member in data]
         key_hint, value_hint = arguments if len(arguments) == 2 else (NOT_DECLARED, NOT_DECLARED)
-        if type(data) is dict:
+        if isinstance(data, dict):
             return {key: self._decode(item, value_hint, state) for key, item in data.items()}
-        if type(data) is list and all(type(pair) is list and len(pair) == 2 for pair in data):
-            return {self._decode(key, key_hint, state): self._decode(item, value_hint, state) for key, item in data}
+        if isinstance(data, list) and all(isinstance(pair, list) and len(pair) == 2 for pair in data):
+            pairs = typing.cast(list[list[JsonValue]], data)
+            return {self._decode(key, key_hint, state): self._decode(item, value_hint, state) for key, item in pairs}
         return _NO_FORM
 
-    def _decode_dataclass(self, data: dict[str, Any], cls: type, state: _Value) -> Any:
+    def _decode_dataclass(self, data: Mapping[str, JsonValue], cls: type[Any], state: _Value) -> object:
         name = type_name(cls)
         fields = dataclasses.fields(cls)
         known = {field.name for field in fields}
@@ -872,3 +1087,7 @@ class ValueFormat:
             return cls(**arguments)
         except (TypeError, ValueError) as error:
             raise ValueDoesNotFitError(name, data, str(error)) from None
+
+
+def _has_text_keys(value: Mapping[Any, object]) -> TypeIs[Mapping[str, object]]:
+    return all(type(key) is str for key in value)

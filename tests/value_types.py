@@ -146,7 +146,7 @@ class Partial:
         self.kept = state["kept"]
 
 
-class Labelled:
+class LabelledCart:
     """A value whose class defines its own pickling: a name, and a cart that pickle cannot copy."""
 
     def __init__(self, name: str, cart: Cart) -> None:
@@ -154,7 +154,7 @@ class Labelled:
         self.cart = cart
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return (Labelled, (self.name, self.cart))
+        return (LabelledCart, (self.name, self.cart))
 
 
 class Refusing:
@@ -169,3 +169,164 @@ class RefusingWithValueError:
 
     def __reduce__(self) -> Any:
         raise ValueError("a RefusingWithValueError cannot be pickled")
+
+
+class Vector:
+    """A class with a form of its own, an object with ``dx`` and ``dy``."""
+
+    def __init__(self, dx: int, dy: int) -> None:
+        self.dx = dx
+        self.dy = dy
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Vector) and (other.dx, other.dy) == (self.dx, self.dy)
+
+    def __hash__(self) -> int:
+        return hash((self.dx, self.dy))
+
+    def __repr__(self) -> str:
+        return f"Vector({self.dx}, {self.dy})"
+
+    def __json_form__(self) -> dict[str, Any]:
+        return {"dx": self.dx, "dy": self.dy}
+
+    @classmethod
+    def __from_json_form__(cls, form: Any) -> "Vector":
+        return cls(form["dx"], form["dy"])
+
+
+class Labelled:
+    """A class whose form holds a typed value: a ``Vector`` and a label."""
+
+    def __init__(self, at: Vector, label: str) -> None:
+        self.at = at
+        self.label = label
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Labelled) and (other.at, other.label) == (self.at, self.label)
+
+    def __hash__(self) -> int:
+        return hash((self.at, self.label))
+
+    def __json_form__(self) -> dict[str, Any]:
+        return {"at": self.at, "label": self.label}
+
+    @classmethod
+    def __from_json_form__(cls, form: Any) -> "Labelled":
+        return cls(form["at"], form["label"])
+
+
+class Mode:
+    """A class whose form is a text."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Mode) and other.name == self.name
+
+    def __hash__(self) -> int:
+        return hash(self.name)
+
+    def __json_form__(self) -> str:
+        return self.name
+
+    @classmethod
+    def __from_json_form__(cls, form: Any) -> "Mode":
+        return cls(form)
+
+
+class HalfForm:
+    """A class with only one of the two methods of the form protocol, which therefore has no form."""
+
+    def __json_form__(self) -> dict[str, Any]:
+        return {}
+
+
+class Holding:
+    """A class whose form holds an object, such as a ``Cart``, that stays on the server."""
+
+    def __init__(self, cart: Any) -> None:
+        self.cart = cart
+
+    def __json_form__(self) -> dict[str, Any]:
+        return {"cart": self.cart}
+
+    @classmethod
+    def __from_json_form__(cls, form: Any) -> "Holding":
+        return cls(form["cart"])
+
+
+class Span:
+    """A class whose form is a tuple, a typed value."""
+
+    def __init__(self, start: int, end: int) -> None:
+        self.start = start
+        self.end = end
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Span) and (other.start, other.end) == (self.start, self.end)
+
+    def __hash__(self) -> int:
+        return hash((self.start, self.end))
+
+    def __json_form__(self) -> tuple[int, int]:
+        return (self.start, self.end)
+
+    @classmethod
+    def __from_json_form__(cls, form: Any) -> "Span":
+        if type(form) is not tuple:
+            raise TypeError(f"the form of a span is a tuple, not {form!r}")
+        return cls(*form)
+
+
+class Nothing:
+    """A class whose form is ``None``."""
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Nothing)
+
+    def __hash__(self) -> int:
+        return 0
+
+    def __json_form__(self) -> None:
+        return None
+
+    @classmethod
+    def __from_json_form__(cls, form: Any) -> "Nothing":
+        return cls()
+
+
+class Wrapping:
+    """A class whose form is the object that it wraps, such as a ``Cart`` that stays on the server."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    def __json_form__(self) -> Any:
+        return self.inner
+
+    @classmethod
+    def __from_json_form__(cls, form: Any) -> "Wrapping":
+        return cls(form)
+
+
+class ExtVector(Vector):
+    """A class with a form of its own that pickle cannot copy, as an extension type without pickle support."""
+
+    def __reduce_ex__(self, protocol: Any) -> Any:
+        raise TypeError("cannot pickle 'ExtVector' object")
+
+    def __repr__(self) -> str:
+        return f"ExtVector({self.dx}, {self.dy})"
+
+
+class BrokenForm:
+    """A class whose ``__json_form__`` fails."""
+
+    def __json_form__(self) -> Any:
+        raise RuntimeError("no form today")
+
+    @classmethod
+    def __from_json_form__(cls, form: Any) -> "BrokenForm":
+        return cls()

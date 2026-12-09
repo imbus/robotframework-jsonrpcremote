@@ -12,7 +12,10 @@ from .values import REF_REPR_KEY as REF_REPR_KEY
 from .values import REF_TYPE_KEY as REF_TYPE_KEY
 from .values import TYPE_KEY as TYPE_KEY
 from .values import VALUE_KEY as VALUE_KEY
+from .values import HasJsonForm as HasJsonForm
+from .values import JsonValue as JsonValue
 from .values import PickleNotAgreedError as PickleNotAgreedError
+from .values import ReferenceForm as ReferenceForm
 from .values import References as References
 from .values import UnknownReferenceError as UnknownReferenceError
 from .values import UnresolvedType as UnresolvedType

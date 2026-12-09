@@ -22,7 +22,8 @@ keyword declares for it, and on whether both sides read pickles.
   variable arrives as a plain dict.
 - **Typed values** travel as JSON in a form of their own: dataclasses, enums,
   named tuples, standard types such as `datetime`, `Decimal`, `bytes`, `UUID`
-  and `Path`, and tuples, sets and dicts with keys other than strings. A
+  and `Path`, tuples, sets and dicts with keys other than strings, and classes
+  that [state their own form](#classes-with-a-form-of-their-own). A
   dataclass travels as an object with its fields, such as `{"x": 1, "y": 2}`,
   and a member of an enum as its name, such as `"RED"`. The
   [protocol](/robotframework-jsonrpcremote/reference/protocol/#values) lists
@@ -79,6 +80,40 @@ local library, and Libdoc describes `Color` with its members.
 The files are in
 [`docs/examples/values-and-types`](https://github.com/imbus/robotframework-jsonrpcremote/tree/main/docs/examples/values-and-types)
 in the repository.
+
+## Classes with a form of their own
+
+A class that is none of these kinds, such as a class of an extension module,
+can state its form itself, with two methods:
+
+- `__json_form__(self)` gives the form: JSON whose parts can be any values that
+  travel, typed values and objects that stay on the server among them. A form
+  is no object with the key `__type__`, `__ref__` or `__pickled__`, which mark
+  typed values, references and pickles.
+- The class method `__from_json_form__(cls, form)` builds an object from the
+  form, whose parts are decoded first.
+
+`Offset` in `shapes.py` above is such a class, whose form is an array such as
+`[3, 4]`, and `Drawing` returns and takes it with `Offset Between` and
+`Shift`. Such a class travels as a dataclass does: in its form where a keyword
+declares its type, as `{"__type__": "shapes.Offset", "value": [3, 4]}` where
+it declares none and no pickles are agreed, and as a pickle where both sides
+read pickles. A class needs both methods; with only one, it has no form.
+
+- A form that is `null`, a typed value or an object that stays on the server
+  would arrive as that value, so the value then travels as
+  `{"__type__": …, "value": <form>}` also where its type is declared.
+- An object that pickle cannot copy, such as one of an extension type without
+  pickle support, travels in its form also where both sides read pickles.
+
+As for every typed value, client and server need the class, in the same
+module. `__from_json_form__` gets the form as the other side sent it, with its
+parts decoded, so it checks what it gets. An exception there fails the call
+with a message worded as Robot Framework words a failed conversion, such as
+`Argument 'offset' got value '[3]' (list) that cannot be converted to shapes.Offset: an offset is an array of two integers`.
+An exception in `__json_form__` fails the call with a message that names the
+class, such as
+`The form of a value of 'shapes.Offset' cannot be made: ValueError: …`.
 
 ## Without the classes on the client
 

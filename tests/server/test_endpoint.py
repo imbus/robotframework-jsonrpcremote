@@ -26,6 +26,7 @@ from robot_jsonrpcremote_protocol import (
     ImportLibraryParams,
     InitializedParams,
     InitializeParams,
+    JsonValue,
     LibraryDefinition,
     LogLevel,
     ReleasedReference,
@@ -502,8 +503,16 @@ async def test_log_level_comes_from_initialize_and_from_the_notification() -> No
 # --- objects that the session keeps ---------------------------------------------------------------------------------
 
 
-def _release(reference: dict[str, Any], count: int = 1) -> ReleaseReferencesParams:
-    return ReleaseReferencesParams(references=[ReleasedReference(ref=reference[REF_KEY], count=count)])
+def _text_of(encoded: JsonValue) -> str:
+    """The text of the reference that ``encoded`` is."""
+    assert isinstance(encoded, dict)
+    text = encoded[REF_KEY]
+    assert isinstance(text, str)
+    return text
+
+
+def _release(reference: JsonValue, count: int = 1) -> ReleaseReferencesParams:
+    return ReleaseReferencesParams(references=[ReleasedReference(ref=_text_of(reference), count=count)])
 
 
 class _OrderContext(_StubContext):
@@ -551,7 +560,7 @@ async def test_the_objects_of_a_session_are_dropped_before_its_last_library_is_f
 
     assert context.order == ["drop", "finalize"]
     # The session goes on: a library that it imports next can keep objects again.
-    assert endpoint.value_format.encode(Cart())[REF_KEY]
+    assert _text_of(endpoint.value_format.encode(Cart()))
 
 
 async def test_finalizing_a_library_that_is_not_the_last_keeps_the_objects() -> None:
@@ -566,7 +575,7 @@ async def test_finalizing_a_library_that_is_not_the_last_keeps_the_objects() -> 
     await endpoint.finalize_library(FinalizeLibraryParams(token=first.token))
 
     assert context.order == ["finalize with the object alive"]
-    assert endpoint.value_format.decode({REF_KEY: reference[REF_KEY]}) is cart
+    assert endpoint.value_format.decode({REF_KEY: _text_of(reference)}) is cart
 
 
 async def test_no_object_is_kept_after_the_connection_ended() -> None:
@@ -636,15 +645,16 @@ async def test_an_object_sent_twice_survives_one_release() -> None:
     endpoint = await _initialized_endpoint(_StubContext())
     cart = Cart()
     first = endpoint.value_format.encode(cart)
-    second = endpoint.value_format.encode([cart])[0]
-    assert second[REF_KEY] == first[REF_KEY]
+    in_a_list = endpoint.value_format.encode([cart])
+    assert isinstance(in_a_list, list)
+    assert _text_of(in_a_list[0]) == _text_of(first)
 
     await endpoint.release_references(_release(first))
 
-    assert endpoint.value_format.decode({REF_KEY: first[REF_KEY]}) is cart
+    assert endpoint.value_format.decode({REF_KEY: _text_of(first)}) is cart
     await endpoint.release_references(_release(first))
     with pytest.raises(UnknownReferenceError):
-        endpoint.value_format.decode({REF_KEY: first[REF_KEY]})
+        endpoint.value_format.decode({REF_KEY: _text_of(first)})
 
 
 async def test_an_unknown_release_is_ignored() -> None:
@@ -654,4 +664,4 @@ async def test_an_unknown_release_is_ignored() -> None:
 
     await endpoint.release_references(_release({REF_KEY: "unknown"}))
 
-    assert endpoint.value_format.decode({REF_KEY: reference[REF_KEY]}) is cart
+    assert endpoint.value_format.decode({REF_KEY: _text_of(reference)}) is cart

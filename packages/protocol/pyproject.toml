@@ -34,7 +34,7 @@ classifiers = [
     "Framework :: Robot Framework",
     "Framework :: Robot Framework :: Library",
 ]
-dependencies = ["jsonrpcpeer"]
+dependencies = ["jsonrpcpeer", "typing_extensions>=4.13.0"]
 
 [project.urls]
 Homepage = "https://github.com/imbus/robotframework-jsonrpcremote"

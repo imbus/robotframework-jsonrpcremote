@@ -51,6 +51,7 @@ from robot_jsonrpcremote_protocol import (
     LibraryDefinition,
     LogParams,
     PickleNotAgreedError,
+    ReferenceForm,
     References,
     ReleasedReference,
     ReleaseReferencesParams,
@@ -264,13 +265,16 @@ class RemoteObject:
     def __hash__(self) -> int:
         return hash((id(self._references), self._ref))
 
-    def __getattr__(self, name: str) -> Any:
-        # Only called for attributes that the remote object does not have.
-        type_name = object.__getattribute__(self, "_type")
-        raise AttributeError(
-            f"A remote object of '{type_name}' has no attribute '{name}' here: the object stays on the server, "
-            "where only the keywords of its library use it."
-        )
+    if not typing.TYPE_CHECKING:
+        # Hidden from type checkers, so that they report any attribute of the object as one that it does not have.
+
+        def __getattr__(self, name: str) -> typing.NoReturn:
+            # Only called for attributes that the remote object does not have.
+            type_name = object.__getattribute__(self, "_type")
+            raise AttributeError(
+                f"A remote object of '{type_name}' has no attribute '{name}' here: the object stays on the server, "
+                "where only the keywords of its library use it."
+            )
 
     def __copy__(self) -> "RemoteObject":
         return self
@@ -278,7 +282,7 @@ class RemoteObject:
     def __deepcopy__(self, memo: dict[int, Any]) -> "RemoteObject":
         return self
 
-    def __reduce_ex__(self, protocol: Any) -> Any:
+    def __reduce_ex__(self, protocol: typing.SupportsIndex) -> typing.NoReturn:
         raise TypeError(f"A remote object of '{self._type}' travels only to the keywords of its own session.")
 
 
@@ -293,7 +297,7 @@ class _ForeignRemoteObjectError(TypeError):
         self.belongs = belongs
 
 
-class _RemoteObjects(References):
+class _RemoteObjects(References[RemoteObject]):
     """The references of one session on the client: the remote objects that stand for them, and their release.
 
     The release callback of a remote object runs in whatever thread drops its last reference, also inside the
@@ -314,17 +318,17 @@ class _RemoteObjects(References):
         # Set once the session has ended: the server drops its objects then, so there is nothing more to release.
         self.ended = False
 
-    def reference_of(self, value: Any) -> dict[str, Any] | None:
+    def reference_of(self, value: object) -> ReferenceForm | None:
         if not isinstance(value, RemoteObject):
             return None
         if value._references is not self:
             raise _ForeignRemoteObjectError(value)
         return {REF_KEY: value._ref}
 
-    def resolve(self, data: dict[str, Any], carried: dict[str, Any]) -> Any:
-        text: str = data[REF_KEY]
-        type_name = str(data.get(REF_TYPE_KEY, "object"))
-        shown = str(data.get(REF_REPR_KEY, f"<{type_name} object>"))
+    def resolve(self, data: ReferenceForm, carried: dict[str, RemoteObject]) -> RemoteObject:
+        text = data[REF_KEY]
+        type_name = data.get(REF_TYPE_KEY, "object")
+        shown = data.get(REF_REPR_KEY, f"<{type_name} object>")
         with self._lock:
             remote = self._objects.get(text)
             if remote is None:
@@ -338,7 +342,7 @@ class _RemoteObjects(References):
         carried[text] = remote
         return remote
 
-    def count(self, carried: dict[str, Any]) -> None:
+    def count(self, carried: dict[str, RemoteObject]) -> None:
         with self._lock:
             for remote in carried.values():
                 remote._count[0] += 1
@@ -464,7 +468,8 @@ def _decode_return_value(
 ) -> Any:
     """The return value of a call from the value format of the session, by the declared return type."""
     try:
-        return session.value_format.decode(data, declared_type(keyword.return_type))
+        # Unchecked: Robot Framework converts what decoding leaves, as for a local library.
+        return session.value_format.decode(data, declared_type(keyword.return_type), check=False)
     except PickleNotAgreedError:
         reason = "rpc_pickles is off" if not session.reads_pickles else "no pickles are agreed"
         raise TypeError(f"The server sent the return value as a pickle, but {reason}.") from None

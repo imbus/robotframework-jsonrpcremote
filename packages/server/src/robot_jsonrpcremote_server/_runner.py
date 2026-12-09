@@ -284,7 +284,10 @@ def _decode_arguments(
 
     def decode(data: AnyType, label: str, argument: str | None) -> Any:
         try:
-            return value_format.decode(data, _hint_of(types.get(argument) if argument is not None else None))
+            # Unchecked: Robot Framework converts what decoding leaves, as for a local library.
+            return value_format.decode(
+                data, _hint_of(types.get(argument) if argument is not None else None), check=False
+            )
         except PickleNotAgreedError:
             reason = "no pickles are agreed" if server_reads_pickles else "the server reads no pickles"
             raise JsonRpcResponseError(
@@ -316,7 +319,7 @@ def _has_marker(data: dict[str, Any]) -> bool:
 
 def _encode_return_value(value: Any, declared: TypeInfo | None, value_format: ValueFormat) -> AnyType:
     # A value that cannot travel as one stays on the server, as a reference: no return value fails for lack of pickles.
-    return cast(AnyType, value_format.encode(value, _hint_of(declared)))
+    return value_format.encode(value, _hint_of(declared))
 
 
 def _robot_run_keyword(

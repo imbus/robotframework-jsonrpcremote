@@ -1179,10 +1179,14 @@ version = "0.2.0"
 source = { editable = "packages/protocol" }
 dependencies = [
     { name = "jsonrpcpeer" },
+    { name = "typing-extensions" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "jsonrpcpeer", editable = "packages/jsonrpcpeer" }]
+requires-dist = [
+    { name = "jsonrpcpeer", editable = "packages/jsonrpcpeer" },
+    { name = "typing-extensions", specifier = ">=4.13.0" },
+]
 
 [[package]]
 name = "robotframework-jsonrpcremote-server"

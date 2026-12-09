@@ -20,6 +20,10 @@ DISTRIBUTIONS = {
 }
 
 
+# The standard library, with the module that only type checkers know, from typeshed's stubs of it.
+_STANDARD = sys.stdlib_module_names | {"_typeshed"}
+
+
 def _normalize(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
@@ -32,7 +36,7 @@ def _imported_modules(package: Path) -> set[str]:
                 modules |= {alias.name.split(".")[0] for alias in node.names}
             elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 modules.add(node.module.split(".")[0])
-    return {module for module in modules if module not in sys.stdlib_module_names and module != package.name}
+    return {module for module in modules if module not in _STANDARD and module != package.name}
 
 
 def _declared_distributions(pyproject: Path) -> set[str]:

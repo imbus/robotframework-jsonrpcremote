@@ -38,9 +38,38 @@ Alternatives:
 
 Decoding decodes the parts with `_decode(…, NOT_DECLARED)` and passes the result to `cls.__from_json_form__`. An exception from it becomes a `ValueDoesNotFitError` with the class's name and the exception's message, which the client and the server already word as a failed conversion.
 
-### 3. What the server builds
+### 3. Forms that the receiver would misread, and objects that pickle cannot copy
+
+Found in review. The decoder reads `__type__` and `__ref__` before a declared type, and `null` is always `None`. A form that is `null`, a typed value such as a tuple, or a reference would therefore arrive as that value, not as the declared class. For these forms, `_encode` writes `{"__type__": <name>, "value": <form>}` also at a declared place; `_decode_tagged` builds the class from it as from any tagged value.
+
+A class with a form that pickle cannot copy, such as an extension type that states a form but has no pickle support, would make every call with pickles fail, since a kind with a form never stays on the server as a reference. With pickles, `_encode` writes such an object as `{"__type__", "value"}`, after the cheap check of `__reduce_ex__`; inside a pickle, the slow pass reduces it through `reducer_override` to a call of `__from_json_form__` with its form. That costs one more `__reduce_ex__` call for each object of a class with a form that is encoded with pickles.
+
+An exception from `__json_form__` becomes a `TypeError` that names the class and the exception, since otherwise the suite would see only the exception's text.
+
+A form must not be an object with a marker key; the guide and the protocol page say so, and the value format does not work around it.
+
+### 4. What the server builds
 
 The server builds a class from client data only through `__from_json_form__` of a class that defines it, as it builds dataclasses only through their constructors today. A class that offers the method accepts any JSON there and is responsible for checking it; the guide says so.
+
+### 5. A typed API of the value format, and a checked decode
+
+Added after review, on request. `values.py` states its types instead of `Any`, so that a developer who encodes or decodes values, or who writes a class with a form, gets the right types in mypy, pyright and the IDE:
+
+- `JsonValue` is the recursive type of JSON, which `encode` gives and `decode` takes.
+- `ReferenceForm` is a `TypedDict` of a reference, which the methods of `References` give and take. It is no part of `JsonValue`: a `TypedDict` is no `dict[str, Any]`, the type of the values in the messages of the protocol, so an encoded value could not go into a message. Encoding hands a reference on as the JSON object that it is, and decoding builds a `ReferenceForm` from the object with the key `__ref__`, leaving out a `type` or `repr` that is no text.
+- `References[C]` is generic in what a side carries for a reference: the server's entries, the client's remote objects.
+- `HasJsonForm[F]` is the protocol of a class with a form, `F` being its form.
+- The declared type is a `TypeForm` (PEP 747, from `typing_extensions`, which the package now declares; `TypeIs` comes from there too, as it is in `typing` only from Python 3.13). So `decode(data, list[Point] | None)` gives `list[Point] | None` to a type checker.
+
+Since its signature promises the declared type, `decode` checks the value against it by default and fails with `ValueDoesNotFitError` for a value of another type. The check follows the declared type into unions, `Optional`, `Literal`, `Annotated` and the items of lists, sets, tuples and dicts; an `int` is a `float`, as in Python's typing; what cannot be checked at run time takes any value. With `check=False`, the overload gives `object`. Client and server decode so: the decoding there is lenient on purpose, since Robot Framework converts what it leaves, and a reference stands for its object whatever the place declares.
+
+`RemoteObject.__getattr__` is hidden from type checkers, so that they report an attribute that a remote object does not have instead of typing it as `Any`.
+
+Alternatives:
+
+- **`decode` gives `object`.** Every caller would need a cast. Rejected.
+- **`decode` gives the declared type, unchecked.** The type would be a claim that the other side's data can break. Rejected.
 
 ## Risks / Trade-offs
 

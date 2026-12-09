@@ -76,8 +76,9 @@ welcome as
   suite no longer reaches the remote object; see
   [Values and types](/robotframework-jsonrpcremote/guides/values-and-types/#objects-that-stay-on-the-server).
 - Typed values: dataclasses, enums, named tuples, standard types such as
-  `datetime`, `Decimal`, `bytes`, `UUID` and `Path`, and tuples, sets and dicts
-  with keys other than strings travel as JSON in a form of their own, which a
+  `datetime`, `Decimal`, `bytes`, `UUID` and `Path`, tuples, sets and dicts
+  with keys other than strings, and classes that state their own form with
+  `__json_form__` and `__from_json_form__` travel as JSON in a form of their own, which a
   server in another language reads and writes, with classes that client and
   server share by their module names. The library definition names the types of
   arguments and return values; see the

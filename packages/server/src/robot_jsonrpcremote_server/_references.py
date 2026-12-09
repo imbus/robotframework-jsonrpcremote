@@ -3,9 +3,8 @@
 import itertools
 import uuid
 from collections.abc import Iterable
-from typing import Any
 
-from robot_jsonrpcremote_protocol import REF_KEY, References, UnknownReferenceError, reference_to
+from robot_jsonrpcremote_protocol import REF_KEY, ReferenceForm, References, UnknownReferenceError, reference_to
 
 
 class _Entry:
@@ -13,14 +12,14 @@ class _Entry:
 
     __slots__ = ("count", "text", "value")
 
-    def __init__(self, value: Any, text: str) -> None:
+    def __init__(self, value: object, text: str) -> None:
         self.value = value
         self.text = text
         # The results that carried the reference and that the client has not released yet.
         self.count = 0
 
 
-class SessionReferences(References):
+class SessionReferences(References[_Entry]):
     """The objects that one connection keeps, by strong references, until its client releases them.
 
     Only the thread that runs the keywords uses them: it made the objects, and some objects work only there. So
@@ -43,7 +42,7 @@ class SessionReferences(References):
     def __len__(self) -> int:
         return len(self._by_text)
 
-    def keep(self, value: Any, carried: dict[str, Any]) -> dict[str, Any]:
+    def keep(self, value: object, carried: dict[str, _Entry]) -> ReferenceForm:
         entry = self._by_id.get(id(value))
         if entry is None:
             if self._ended:
@@ -54,18 +53,18 @@ class SessionReferences(References):
         carried[entry.text] = entry
         return reference_to(entry.text, value)
 
-    def resolve(self, data: dict[str, Any], carried: dict[str, Any]) -> Any:
+    def resolve(self, data: ReferenceForm, carried: dict[str, _Entry]) -> object:
         entry = self._by_text.get(data[REF_KEY])
         if entry is None:
             raise UnknownReferenceError(data[REF_KEY])
         return entry.value
 
-    def count(self, carried: dict[str, Any]) -> None:
+    def count(self, carried: dict[str, _Entry]) -> None:
         # Arguments carry nothing to count: only results that were encoded in full add to ``carried``.
         for entry in carried.values():
             entry.count += 1
 
-    def discard(self, carried: dict[str, Any]) -> None:
+    def discard(self, carried: dict[str, _Entry]) -> None:
         for entry in carried.values():
             if entry.count == 0:
                 self._drop(entry)

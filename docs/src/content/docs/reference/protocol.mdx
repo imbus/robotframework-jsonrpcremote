@@ -93,6 +93,7 @@ shows how suites and libraries use them.
   | `Decimal`, `UUID` | a string, such as `"123.45"` |
   | `bytes`, `bytearray` | a Base64 string |
   | `Path` | a string with `/` as the separator |
+  | a class that defines `__json_form__` and `__from_json_form__` | what `__json_form__` gives, whose parts are values, and which is no object with the key `__type__`, `__ref__` or `__pickled__`; the receiver builds the object with `__from_json_form__`. A form that is `null`, a typed value or a reference travels as `{"__type__", "value"}` also for a declared type, and an object that pickle cannot copy travels in its form also with pickles |
 
 - Where the signature of the keyword declares the type of an argument or of the
   return value, in the library definition, the value travels in its form, also
@@ -456,8 +457,11 @@ The keyword `Move` takes and returns a `Point`, a dataclass of the module
 `simple_robot_jsonrpcserver.shapes.Point`. The example decodes and encodes it
 with `ValueFormat` of `robot_jsonrpcremote_protocol`, reads no pickles and
 states no `pickle_protocol`, as a server in another language would, so the
-`Point` travels as typed JSON, `{"x": 1, "y": 2}`. The client has the package
-installed, so a suite gets a `Point` back:
+`Point` travels as typed JSON, `{"x": 1, "y": 2}`. `decode` gives a value of
+the type that it is given, as type checkers see it too, and fails with
+`ValueDoesNotFitError` for a value of another type; so the example also takes
+the offsets as `int`. The client has the package installed, so a suite gets a
+`Point` back:
 
 <Code code={moveSuite} lang="text" title="move.robot" />
 

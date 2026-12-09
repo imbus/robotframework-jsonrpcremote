@@ -128,7 +128,7 @@ class SimpleRobotServerEndpoint(ServerEndpoint):
             args = params.args or []
             # A Point arrives as an object with its fields, and goes back as one.
             point = VALUES.decode(args[0], Point)
-            moved = Point(point.x + args[1], point.y + args[2])
+            moved = Point(point.x + VALUES.decode(args[1], int), point.y + VALUES.decode(args[2], int))
             return RunKeywordResult(result=VALUES.encode(moved, Point))
 
         raise JsonRpcResponseError(
