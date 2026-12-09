@@ -637,10 +637,17 @@ class _Value:
         self.trials: dict[int, tuple[object, bool]] = {}
 
 
-def _reduce_path(path: pathlib.Path) -> tuple[type[pathlib.Path], tuple[str]]:
-    """A concrete path in a pickle: ``pathlib.Path`` of its form with ``/``, as in typed JSON, so that the receiver
-    builds the path of its own system. ``PosixPath`` and ``WindowsPath`` exist only on their own systems."""
-    return (pathlib.Path, (path.as_posix(),))
+def _path_from_form(form: str) -> pathlib.Path:
+    """The path of this system for ``form``, a path with ``/``: what a pickle calls for a path of any system."""
+    return pathlib.Path(form)
+
+
+def _reduce_path(path: pathlib.Path) -> tuple[Callable[[str], pathlib.Path], tuple[str]]:
+    """A concrete path in a pickle: ``_path_from_form`` of its form with ``/``, as in typed JSON, so that the receiver
+    builds the path of its own system. A pickle names no class of ``pathlib``: ``PosixPath`` and ``WindowsPath`` exist
+    only on their own systems, and Python 3.13 keeps them and ``Path`` in ``pathlib._local``, which 3.12 and 3.14 do
+    not have."""
+    return (_path_from_form, (path.as_posix(),))
 
 
 class _PathPickler(pickle.Pickler):

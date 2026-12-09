@@ -250,9 +250,10 @@ def test_a_path_in_a_pickle_is_a_path_of_any_system(references: bool) -> None:
 
     reader = _GlobalsReader(_pickle_in(encoded))
     decoded = reader.load()
-    # PosixPath and WindowsPath exist only on their own systems; pathlib.Path makes the path of the receiver's.
-    assert ("pathlib", "Path") in reader.names
-    assert not {("pathlib", "PosixPath"), ("pathlib", "WindowsPath")} & reader.names
+    # PosixPath and WindowsPath exist only on their own systems, and Python 3.13 keeps the classes of pathlib in
+    # another module than 3.12 and 3.14: the pickle names none of them, and the receiver makes the path of its system.
+    assert reader.names
+    assert not [module for module, _ in reader.names if module == "pathlib" or module.startswith("pathlib.")]
     assert _same(decoded[0], path)
 
 
