@@ -204,10 +204,11 @@ def _keyword_failure(error: RunKeywordError) -> RemoteError:
     return failure
 
 
-def _response_failure(error: JsonRpcResponseError) -> RemoteError:
-    """The exception for an error response, which Robot Framework reports like a failed keyword."""
+def _response_failure(error: JsonRpcResponseError, context: str = "") -> RemoteError:
+    """The exception for an error response, which Robot Framework reports like a failed keyword; ``context`` goes in
+    front of the message of the server."""
     return _keyword_failure(
-        RunKeywordError(message=error.message, traceback=str(error.data) if error.data is not None else None)
+        RunKeywordError(message=context + error.message, traceback=str(error.data) if error.data is not None else None)
     )
 
 
@@ -436,6 +437,31 @@ def _remote_class(operations: Sequence[str]) -> type[RemoteObject]:
 _KEPT_ERRORS: dict[str, type[Exception]] = {name: getattr(builtins, name) for name in OBJECT_ERRORS}
 
 
+# What the suite tried with an operation, in words, for the message of a refused request; ``<object>`` stands for the
+# description of the remote object.
+_OPERATION_WORDS: dict[str, str] = {
+    "eq": "compare <object> with ==",
+    "ne": "compare <object> with !=",
+    "lt": "compare <object> with <",
+    "le": "compare <object> with <=",
+    "gt": "compare <object> with >",
+    "ge": "compare <object> with >=",
+    "bool": "get the truth value of <object>",
+    "len": "get the length of <object>",
+    "contains": "look for an item in <object>",
+    "getitem": "get an item of <object>",
+    "iter": "iterate over <object>",
+    "next": "get the next item of <object>",
+    "call": "call <object>",
+}
+
+
+def _operation_words(operation: str, remote: RemoteObject) -> str:
+    """What applying ``operation`` to ``remote`` tries, in words."""
+    words = _OPERATION_WORDS.get(operation, f"apply '{operation}' to <object>")
+    return words.replace("<object>", remote._repr)
+
+
 def _object_failure(error: RunKeywordError) -> Exception:
     """The exception for what the object on the server raised: with its own type where Python relies on it."""
     kept = _KEPT_ERRORS.get(error.type) if error.type is not None else None
@@ -524,7 +550,8 @@ class _RemoteObjects(References[RemoteObject]):
     def get_attribute(self, remote: RemoteObject, name: str) -> Any:
         session = self._session_of(remote)
         params = GetAttributeParams(ref=remote._ref, name=name)
-        return self._send(session, lambda server: server.get_attribute(params))
+        action = f"read the attribute '{name}' of {remote._repr}"
+        return self._send(session, lambda server: server.get_attribute(params), action)
 
     def call_method(self, remote: RemoteObject, name: str, args: Sequence[object], kwargs: Mapping[str, object]) -> Any:
         session = self._session_of(remote)
@@ -537,7 +564,8 @@ class _RemoteObjects(References[RemoteObject]):
         )
         # Without the arguments, which may hold secrets.
         logger.debug(f"Calling the method '{name}' of a remote object of '{remote._type}'.")
-        return self._send(session, lambda server: server.call_method(params))
+        action = f"call the method '{name}' of {remote._repr}"
+        return self._send(session, lambda server: server.call_method(params), action)
 
     def operation(self, remote: RemoteObject, operation: str, *args: object, **kwargs: object) -> Any:
         """Apply ``operation`` to the object of ``remote``, with the other operands ``args`` and, for ``call``, the
@@ -549,7 +577,7 @@ class _RemoteObjects(References[RemoteObject]):
             args=[_encode_operand(session, value, str(index)) for index, value in enumerate(args, start=1)],
             kwargs={key: _encode_operand(session, value, key) for key, value in kwargs.items()} or None,
         )
-        return self._send(session, lambda server: server.operation(params))
+        return self._send(session, lambda server: server.operation(params), _operation_words(operation, remote))
 
     def compare(self, remote: RemoteObject, operation: str, other: object) -> Any:
         """``==`` or ``!=`` on the server; ``NotImplemented`` for a value that cannot travel, as Python expects of a
@@ -560,7 +588,7 @@ class _RemoteObjects(References[RemoteObject]):
         except Exception:
             return NotImplemented
         params = OperationParams(ref=remote._ref, operation=operation, args=[operand])
-        return self._send(session, lambda server: server.operation(params))
+        return self._send(session, lambda server: server.operation(params), _operation_words(operation, remote))
 
     def check_session(self, remote: RemoteObject) -> "_Session":
         """The session of ``remote``; a ``TypeError`` if it has ended."""
@@ -579,8 +607,11 @@ class _RemoteObjects(References[RemoteObject]):
             )
         return session
 
-    def _send(self, session: "_Session", request: Callable[[ServerEndpoint], Awaitable[RunKeywordResult]]) -> Any:
-        """Send ``request`` on the session's loop, wait for its result, and give its value."""
+    def _send(
+        self, session: "_Session", request: Callable[[ServerEndpoint], Awaitable[RunKeywordResult]], action: str
+    ) -> Any:
+        """Send ``request`` on the session's loop, wait for its result, and give its value. A refusal of the server
+        fails with ``action``, what the suite tried in words, in front of the message of the server."""
         log_level = _robot_log_level()
         call = session.submit(session.object_request(request, log_level))
         try:
@@ -594,7 +625,7 @@ class _RemoteObjects(References[RemoteObject]):
                     session.release_unread(call)
                 raise
         except JsonRpcResponseError as error:
-            raise _response_failure(error) from None
+            raise _response_failure(error, f"Cannot {action}: ") from None
         except (ConnectionError, concurrent.futures.CancelledError) as error:
             if not session.lost:
                 raise

@@ -341,7 +341,7 @@ class RobotServerEndpoint(ServerEndpoint):
         if not self.object_access:
             raise JsonRpcResponseError(
                 JsonRpcErrorCode.METHOD_NOT_FOUND,
-                f"This server does not answer `{method}`: it was started with --no-object-access.",
+                f"Object access is turned off: the server was started with --no-object-access ({method}).",
             )
 
     async def _object_request(

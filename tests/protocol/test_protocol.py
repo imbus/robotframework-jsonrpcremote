@@ -363,7 +363,7 @@ async def test_a_server_that_leaves_out_object_requests_refuses_them(
             await asyncio.wait_for(getattr(peers.left.remote(ServerEndpoint), method)(params), 2)
 
     assert raised.value.code == JsonRpcErrorCode.METHOD_NOT_FOUND
-    assert raised.value.message == f"This server does not answer `{wire_name}`."
+    assert raised.value.message == f"This server offers no object access ({wire_name})."
 
 
 async def test_log_of_the_client_definition() -> None:

@@ -151,6 +151,20 @@ is therefore slower than a keyword that returns the values at once. A server
 started with `--no-object-access` refuses these requests; remote objects then
 still travel back to its keywords.
 
+When the server refuses such a request, the failure says what the suite tried
+and with which object, followed by the reason of the server. With object access
+turned off, `${cart.name}` fails with
+
+```text
+Resolving variable '${cart.name}' failed: Cannot read the attribute 'name' of <Cart apple with 0 items>: Object access is turned off: the server was started with --no-object-access (robot/get_attribute).
+```
+
+and `IF    ${cart}` with
+
+```text
+Cannot get the truth value of <Cart apple with 0 items>: Object access is turned off: the server was started with --no-object-access (robot/operation).
+```
+
 The server keeps the object as long as the suite can reach a remote object for
 it. When Python collects the last remote object for a reference, the client tells
 the server right away, and at the latest before its next keyword call, and the

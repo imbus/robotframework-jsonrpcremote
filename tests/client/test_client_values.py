@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 import typing
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,7 @@ from robot.errors import RemoteError
 from robot.utils import DotDict
 from value_types import Color, Point, Widget
 
+from jsonrpcpeer import JsonRpcErrorCode, JsonRpcResponseError
 from JsonRpcRemote import JsonRpcRemote, RemoteObject, _RemoteObjects
 from robot_jsonrpcremote_protocol import (
     CALL_METHOD_REQUEST,
@@ -1213,3 +1214,60 @@ def test_server_messages_wait_when_a_remote_object_is_used_in_another_thread(
 
     assert written_in_the_worker == []
     assert written == [("from the server", threading.current_thread().name)]
+
+
+# --- refused requests about remote objects --------------------------------------------------------------------------
+
+_TURNED_OFF = "Object access is turned off: the server was started with --no-object-access (robot/operation)."
+
+# Each refused request: what it sends, the operations of the reference, what the suite does, and what it tried.
+_REFUSALS: list[tuple[str, list[str], Callable[[Any], object], str]] = [
+    (GET_ATTRIBUTE_REQUEST, [], lambda cart: cart.name, "read the attribute 'name' of <Cart>"),
+    (CALL_METHOD_REQUEST, [], lambda cart: cart.add_item("x"), "call the method 'add_item' of <Cart>"),
+    (OPERATION_REQUEST, [], lambda cart: cart == "OK", "compare <Cart> with =="),
+    (OPERATION_REQUEST, [], lambda cart: cart != "OK", "compare <Cart> with !="),
+    (OPERATION_REQUEST, [], lambda cart: cart < "OK", "compare <Cart> with <"),
+    (OPERATION_REQUEST, [], lambda cart: cart <= "OK", "compare <Cart> with <="),
+    (OPERATION_REQUEST, [], lambda cart: cart > "OK", "compare <Cart> with >"),
+    (OPERATION_REQUEST, [], lambda cart: cart >= "OK", "compare <Cart> with >="),
+    (OPERATION_REQUEST, [], bool, "get the truth value of <Cart>"),
+    (OPERATION_REQUEST, ["len"], len, "get the length of <Cart>"),
+    (OPERATION_REQUEST, ["contains"], lambda cart: "x" in cart, "look for an item in <Cart>"),
+    (OPERATION_REQUEST, ["getitem"], lambda cart: cart[0], "get an item of <Cart>"),
+    (OPERATION_REQUEST, ["iter"], iter, "iterate over <Cart>"),
+    (OPERATION_REQUEST, ["iter", "next"], next, "get the next item of <Cart>"),
+    (OPERATION_REQUEST, ["call"], lambda cart: cart(), "call <Cart>"),
+]
+
+
+@pytest.mark.parametrize(
+    ("request_method", "operations", "use", "action"),
+    _REFUSALS,
+    ids=["attribute", "method", "==", "!=", "<", "<=", ">", ">=", "bool", "len", "in", "[]", "iter", "next", "call"],
+)
+def test_a_refused_request_says_what_was_tried_and_on_which_object(
+    server: FakeServer,
+    connect: Any,
+    request_method: str,
+    operations: list[str],
+    use: Callable[[Any], object],
+    action: str,
+) -> None:
+    cart = _remote(server, connect, shown="<Cart>", operations=operations, methods=["add_item"])
+    server.script(request_method, JsonRpcResponseError(JsonRpcErrorCode.METHOD_NOT_FOUND, _TURNED_OFF))
+
+    with pytest.raises(RemoteError) as raised:
+        use(cart)
+
+    assert str(raised.value) == f"Cannot {action}: {_TURNED_OFF}"
+
+
+def test_a_refused_reference_says_what_was_tried(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect, shown="<Cart>", methods=["add_item"])
+    unknown = "Reference 'X' refers to no object that this session holds."
+    server.script(CALL_METHOD_REQUEST, JsonRpcResponseError(JsonRpcErrorCode.INVALID_PARAMS, unknown))
+
+    with pytest.raises(RemoteError) as raised:
+        cart.add_item("apple")
+
+    assert str(raised.value) == f"Cannot call the method 'add_item' of <Cart>: {unknown}"

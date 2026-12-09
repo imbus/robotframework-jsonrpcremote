@@ -176,8 +176,11 @@ shows it in a suite.
   server refuses such a name, a reference that the session does not hold and an
   operation that the protocol does not list with the code `-32602`, before it
   touches the object. `--no-object-access` turns object access off: the server
-  then refuses every such request with the code `-32601`, and references still
-  travel back to keywords.
+  then refuses every such request with the code `-32601` and the message
+  `Object access is turned off: the server was started with --no-object-access (robot/get_attribute).`,
+  which names the request in parentheses, and references still travel back to
+  keywords. The client puts in front of it what the suite tried, such as
+  `Cannot read the attribute 'name' of <Cart apple with 0 items>:`.
 
 ## Starting
 

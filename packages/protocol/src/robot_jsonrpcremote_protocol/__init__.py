@@ -309,7 +309,7 @@ TRACE_NOTIFICATION = "robot/trace"
 
 
 def _no_object_access(method: str) -> JsonRpcResponseError:
-    return JsonRpcResponseError(JsonRpcErrorCode.METHOD_NOT_FOUND, f"This server does not answer `{method}`.")
+    return JsonRpcResponseError(JsonRpcErrorCode.METHOD_NOT_FOUND, f"This server offers no object access ({method}).")
 
 
 class ServerEndpoint(JsonRpcEndpoint):

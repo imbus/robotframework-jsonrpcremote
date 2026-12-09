@@ -1947,7 +1947,7 @@ async def test_object_requests_are_refused_with_no_object_access(
         uses = await _result(session, "Uses Of", _ref(recorder))
 
     assert error.code == -32601
-    assert error.message == f"This server does not answer `{method}`: it was started with --no-object-access."
+    assert error.message == f"Object access is turned off: the server was started with --no-object-access ({method})."
     # Refused before the reference is resolved.
     assert (unknown.code, unknown.message) == (error.code, error.message)
     assert uses == []

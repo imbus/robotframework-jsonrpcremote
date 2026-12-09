@@ -229,7 +229,17 @@ Object Access Is Refused With --no-object-access
     Import Library    JsonRpcRemote    tcp://127.0.0.1:${NO OBJECT ACCESS PORT}    ReferencesLib    rpc_scope=TEST
     ...    AS    WithoutObjectAccess
     ${cart}=    WithoutObjectAccess.Open Cart    apple
-    Run Keyword And Expect Error    *it was started with --no-object-access.    Log    ${cart.name}
+    ${other}=    WithoutObjectAccess.Open Cart    pear
+    VAR    ${turned off}    Object access is turned off: the server was started with --no-object-access
+    Run Keyword And Expect Error
+    ...    *: Cannot read the attribute 'name' of <Cart apple with 0 items>: ${turned off} (robot/get_attribute).
+    ...    Log    ${cart.name}
+    Run Keyword And Expect Error
+    ...    Cannot get the truth value of <Cart apple with 0 items>: ${turned off} (robot/operation).
+    ...    Log If True    ${cart}
+    Run Keyword And Expect Error
+    ...    Cannot compare <Cart apple with 0 items> with ==: ${turned off} (robot/operation).
+    ...    Should Be Equal    ${cart}    ${other}
     WithoutObjectAccess.Add Item    ${cart}    one
     ${count}=    WithoutObjectAccess.Count Items    ${cart}
     Should Be Equal    ${count}    ${1}
@@ -308,6 +318,10 @@ A Remote Object Of Another Import Fails
 
 
 *** Keywords ***
+Log If True
+    [Arguments]    ${value}
+    IF    ${value}    Log    true
+
 Open A Cart In A Local Variable
     ${cart}=    References.Open Cart    local
     References.Add Item    ${cart}    one
