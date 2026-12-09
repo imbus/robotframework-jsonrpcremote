@@ -1171,6 +1171,8 @@ def test_the_references_of_an_interrupted_object_request_are_released(
             if self.interrupted:
                 return self.call.result(timeout)
             self.interrupted = True
+            # Interrupted while it waits: the request is on its way, so the server counts the result.
+            wait_until(lambda: GET_ATTRIBUTE_REQUEST in server.requests)
             if arrived:
                 # As a timeout on Windows, which comes only when the wait ends.
                 self.call.result(5)

@@ -294,7 +294,8 @@ A Result That A Timeout Gives Up Releases Its Objects
     ${output}=    Run Nested Suite    ${NESTED}${/}references${/}timeout.robot
     ...    ${OUTPUT_DIR}${/}nested-references-timeout    PORT:${PORT}    allow_failures=${True}
     ${results}=    Get Test Results    ${output}
-    Should Be Equal    ${results}[Give Up A Method Call]    FAIL: Test timeout 300 milliseconds exceeded.
+    # Robot Framework 7.2 puts the evaluated expression in front of the timeout.
+    Should Match    ${results}[Give Up A Method Call]    FAIL: *Test timeout 300 milliseconds exceeded.
     Should Start With    ${results}[The Late Result Releases Its Object]    PASS
 
 A Remote Object Of Another Import Fails
