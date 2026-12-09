@@ -46,6 +46,5 @@ docs/examples/pipe-server/robot.sock
 *.tmp
 playwright-log.txt
 
-.agents/
 
 playground/
