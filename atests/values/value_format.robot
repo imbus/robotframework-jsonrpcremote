@@ -110,6 +110,33 @@ A Returned Declared Class That The Client Does Not Have Fails Without Pickles
     Import The Typed Library    ${WITHOUT_PICKLES}    DeclaredServerOnlyWithoutPickles
     Declared Class Of The Server Fails    DeclaredServerOnlyWithoutPickles
 
+A TypedDict Argument Given As Text Travels By The Types Of Its Keys
+    [Documentation]    As BareMetal's ``query_overrides``: Robot Framework converts the text on the client.
+    Start A Typed Server    ${WITH_PICKLES}
+    Import The Typed Library    ${WITH_PICKLES}    TypedDictText
+    ${text}=    TypedDictText.Describe Overrides    overrides={'timeout': 1, 'color': 'red'}
+    Should Be Equal    ${text}    color=Color:<Color.RED: 'red'>, timeout=float:1.0
+    ${text}=    TypedDictText.Describe Overrides
+    Should Be Equal    ${text}    None
+
+A Datetime Keeps Its Time Zone With Pickles
+    Start A Typed Server    ${WITH_PICKLES}
+    Import The Typed Library    ${WITH_PICKLES}    TimeZoneWithPickles
+    A Datetime Keeps Its Time Zone    TimeZoneWithPickles
+
+A Datetime Keeps Its Time Zone Without Pickles
+    Start A Typed Server    ${WITHOUT_PICKLES}    pickles=${False}
+    Import The Typed Library    ${WITHOUT_PICKLES}    TimeZoneWithoutPickles
+    A Datetime Keeps Its Time Zone    TimeZoneWithoutPickles
+
+A Protocol Declares No Type
+    Start A Typed Server    ${WITHOUT_PICKLES}    pickles=${False}
+    Import The Typed Library    ${WITHOUT_PICKLES}    Protocols
+    ${text}=    Protocols.Describe Shape    ${{ {"a": 1} }}
+    Should Be Equal    ${text}    dict {'a': 1}
+    ${result}=    Protocols.Make Serializable
+    Should Be Equal    ${result}    ${{ [3, 4] }}
+
 Libdoc Describes A Declared Enum With Its Members
     Start A Typed Server    ${WITH_PICKLES}
     ${typedocs}=    Typedocs In Json Spec    JsonRpcRemote::tcp://127.0.0.1:${WITH_PICKLES}::TypedValuesLib
@@ -134,7 +161,7 @@ Declared Values Make A Round Trip
     ${keywords}=    Create List    Same Point    Same Pair    Same Color    Same Datetime    Same Decimal
     ...    Same Bytes    Same Uuid    Same Path    Same Tuple    Same Set    Same Int Keys    Same Float
     ...    Same Date    Same Time    Same Timedelta    Same Bytearray    Same Frozenset    Same Ordered Dict
-    ...    Same Level
+    ...    Same Level    Same Plan    Same Points    Same Color Map    Same Perm    Same Perm    Same Pure Path
     FOR    ${keyword}    ${value}    IN ZIP    ${keywords}    ${TYPED_VALUES}    mode=STRICT
         ${result}=    Run Keyword    ${alias}.${keyword}    ${value}
         Should Be The Same Value    ${result}    ${value}
@@ -153,6 +180,15 @@ Named And Variable Arguments Travel By Their Declared Types
     ...    ${{ {"first": typed_values_types.Color.RED, "second": typed_values_types.Color.GREEN} }}
     ${points}=    Run Keyword    ${alias}.Points By Name    a=${point}
     Should Be Equal    ${points}    ${{ {"a": typed_values_types.Point(1, 2)} }}
+
+A Datetime Keeps Its Time Zone
+    [Documentation]    The server and the suite both get the ZoneInfo, not a fixed offset.
+    [Arguments]    ${alias}
+    ${zone}=    Run Keyword    ${alias}.Time Zone Of    ${IN_BERLIN}
+    Should Be Equal    ${zone}    Europe/Berlin
+    ${result}=    Run Keyword    ${alias}.Same Datetime    ${IN_BERLIN}
+    Should Be Equal    ${result.tzinfo.key}    Europe/Berlin
+    Should Be Equal    ${result}    ${IN_BERLIN}
 
 Declared Class Of The Server Fails
     [Arguments]    ${alias}

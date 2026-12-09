@@ -4,8 +4,11 @@ import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import Enum, IntEnum
-from typing import Any, ClassVar, NamedTuple
+from decimal import Decimal
+from enum import Enum, Flag, IntEnum, IntFlag
+from typing import Any, ClassVar, NamedTuple, NotRequired, Protocol, TypedDict, runtime_checkable
+
+import typing_extensions
 
 
 @dataclass
@@ -395,3 +398,64 @@ class BrokenForm:
     @classmethod
     def __from_json_form__(cls, form: Any) -> "BrokenForm":
         return cls()
+
+
+class Plan(TypedDict):
+    """A ``TypedDict`` whose keys have types with forms of their own."""
+
+    when: datetime
+    point: Point
+
+
+class Limits(typing_extensions.TypedDict):
+    """A ``TypedDict`` of ``typing_extensions``, whose key carries markers around its type."""
+
+    limit: NotRequired[typing_extensions.ReadOnly[Decimal]]
+
+
+class Unresolvable(TypedDict):
+    """A ``TypedDict`` whose key refers to a name that does not exist."""
+
+    when: "NoSuchName"  # type: ignore[name-defined]  # noqa: F821
+
+
+class Shape(Protocol):
+    """A protocol that is not ``runtime_checkable``."""
+
+    def area(self) -> float: ...
+
+
+@runtime_checkable
+class WithSize(Protocol):
+    """A ``runtime_checkable`` protocol with a data member, which ``issubclass`` refuses."""
+
+    size: int
+
+
+@runtime_checkable
+class Items[T](Protocol):
+    """A generic ``runtime_checkable`` protocol that ``list`` belongs to."""
+
+    def __iter__(self) -> Iterator[T]: ...
+
+
+class FormLike(Protocol):
+    """A protocol that names both methods of a form."""
+
+    def __json_form__(self) -> Any: ...
+
+    @classmethod
+    def __from_json_form__(cls, form: Any) -> "FormLike": ...
+
+
+class Perm(Flag):
+    R = 4
+    W = 2
+    X = 1
+    RW = 6
+
+
+class IPerm(IntFlag):
+    R = 4
+    W = 2
+    X = 1

@@ -83,13 +83,16 @@ welcome as
   it, asks for its truth value and iterates over it, each of them on the
   server; `--no-object-access` turns that off. See
   [Attributes, methods and operations](/robotframework-jsonrpcremote/guides/values-and-types/#attributes-methods-and-operations).
-- Typed values: dataclasses, enums, named tuples, standard types such as
-  `datetime`, `Decimal`, `bytes`, `UUID` and `Path`, tuples, sets, slices and
-  dicts with keys other than strings, and classes that state their own form with
-  `__json_form__` and `__from_json_form__` travel as JSON in a form of their own, which a
-  server in another language reads and writes, with classes that client and
-  server share by their module names. The library definition names the types of
-  arguments and return values; see the
+- Typed values: dataclasses, enums and flags, named tuples, standard types such
+  as `datetime` with its time zone, `Decimal`, `bytes`, `UUID`, `Path` and
+  `PurePath`, tuples, sets, slices and dicts with keys other than strings, and
+  classes that state their own form with `__json_form__` and
+  `__from_json_form__` travel as JSON in a form of their own, which a server in
+  another language reads and writes, with classes that client and server share
+  by their module names. The library definition names the types of arguments
+  and return values, which also give the types of the items of lists, dicts and
+  abstract containers such as `Sequence`, and of the keys of a `TypedDict`; see
+  the
   [protocol](/robotframework-jsonrpcremote/reference/protocol/#values).
 
 **Package `jsonrpcpeer`**

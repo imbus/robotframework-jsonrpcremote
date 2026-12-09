@@ -20,12 +20,14 @@ keyword declares for it, and on whether both sides read pickles.
 - **JSON values** travel as they are: `None`, strings, numbers and booleans,
   and lists and dicts of them, nested to any depth. A dict from a `&{dict}`
   variable arrives as a plain dict.
-- **Typed values** travel as JSON in a form of their own: dataclasses, enums,
-  named tuples, standard types such as `datetime`, `Decimal`, `bytes`, `UUID`
-  and `Path`, tuples, sets, slices and dicts with keys other than strings, and
-  classes that [state their own form](#classes-with-a-form-of-their-own). A
-  dataclass travels as an object with its fields, such as `{"x": 1, "y": 2}`,
-  and a member of an enum as its name, such as `"RED"`. The
+- **Typed values** travel as JSON in a form of their own: dataclasses, enums
+  and flags, named tuples, standard types such as `datetime`, `Decimal`,
+  `bytes`, `UUID`, `Path` and `PurePath`, tuples, sets, slices and dicts with
+  keys other than strings, and classes that
+  [state their own form](#classes-with-a-form-of-their-own). A dataclass
+  travels as an object with its fields, such as `{"x": 1, "y": 2}`, a member of
+  an enum as its name, such as `"RED"`, a combination of flags as the names of
+  its members, such as `"R|X"`, and a `datetime` with its time zone. The
   [protocol](/robotframework-jsonrpcremote/reference/protocol/#values) lists
   every form.
 - **Pickles** carry the other Python objects between Python peers, if both
@@ -38,7 +40,9 @@ keyword declares for it, and on whether both sides read pickles.
 Where a keyword declares the type of an argument or of its return value, a
 value of that type travels in its form, also when both sides read pickles. The
 receiver builds it by the declared type: the server before the keyword runs,
-and the client when the keyword returns.
+and the client when the keyword returns. The declared type also counts for the
+items of a list, a dict or an abstract container such as `Sequence[Point]`
+and `Mapping[str, Color]`, and for the value of each key of a `TypedDict`.
 
 ## Classes that client and server share
 

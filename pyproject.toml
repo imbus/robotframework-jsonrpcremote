@@ -82,6 +82,8 @@ dev = [
     "robotframework-robocop>=7.0.0",
     "ruff>=0.14.9",
     "simple-robot-jsonrpcserver",
+    # zoneinfo has no time zones on Windows without it; the tests of time zones need them.
+    "tzdata; sys_platform == 'win32'",
 ]
 
 

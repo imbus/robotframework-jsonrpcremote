@@ -4,14 +4,15 @@ Each ``Same ...`` keyword checks that the value arrived as its declared type and
 """
 
 from collections import OrderedDict
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, TypeVar
 from uuid import UUID
 
 from ServerOnlyTypes import OnlyOnTheServer
-from typed_values_types import Color, Level, Pair, Point
+from typed_values_types import Color, Level, Overrides, Pair, Perm, Plan, Point, Serializable, Shape
 
 _T = TypeVar("_T")
 
@@ -79,6 +80,47 @@ class TypedValuesLib:
 
     def same_level(self, value: Level) -> Level:
         return _checked(value, Level)
+
+    def same_plan(self, value: Plan) -> Plan:
+        """Checks the type of the value of each key, a ``TypedDict`` having no class of its own."""
+        _checked(value, dict)
+        _checked(value["when"], datetime)
+        _checked(value["point"], Point)
+        return value
+
+    def same_points(self, value: Sequence[Point]) -> Sequence[Point]:
+        for point in _checked(value, list):
+            _checked(point, Point)
+        return value
+
+    def same_color_map(self, value: Mapping[str, Color]) -> Mapping[str, Color]:
+        for color in _checked(value, dict).values():
+            _checked(color, Color)
+        return value
+
+    def same_perm(self, value: Perm) -> Perm:
+        return _checked(value, Perm)
+
+    def same_pure_path(self, value: PurePath) -> PurePath:
+        return _checked(value, PurePath)
+
+    def describe_overrides(self, overrides: Overrides | None = None) -> str:
+        """Returns the key, the type and the value of each item of ``overrides``, sorted by key."""
+        if overrides is None:
+            return "None"
+        return ", ".join(f"{key}={type(value).__name__}:{value!r}" for key, value in sorted(overrides.items()))
+
+    def time_zone_of(self, value: datetime) -> str:
+        """Returns the key of the ``ZoneInfo`` of the value, or its time zone as a text."""
+        return str(getattr(value.tzinfo, "key", value.tzinfo))
+
+    def describe_shape(self, shape: Shape) -> str:
+        """Returns the name of the type and the value that it got for a protocol."""
+        return f"{type(shape).__name__} {shape!r}"
+
+    def make_serializable(self) -> Serializable:
+        """Returns a list for a protocol that names the methods of a form."""
+        return [3, 4]  # type: ignore[return-value]
 
     def describe_named(self, *, point: Point, color: Color) -> str:
         """Takes its arguments only by name, and returns the names of their types and the color."""

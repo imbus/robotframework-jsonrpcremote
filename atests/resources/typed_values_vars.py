@@ -4,9 +4,10 @@ import datetime
 import decimal
 import pathlib
 import uuid
+import zoneinfo
 from collections import OrderedDict
 
-from typed_values_types import Color, Level, Pair, Point
+from typed_values_types import Color, Level, Pair, Perm, Point
 
 TYPED_VALUES = [
     Point(1, 2),
@@ -28,4 +29,13 @@ TYPED_VALUES = [
     frozenset({1, 2}),
     OrderedDict([("b", 2), ("a", 1)]),
     Level.HIGH,
+    {"when": datetime.datetime(2025, 12, 18, 14, 30, tzinfo=datetime.UTC), "point": Point(1, 2)},
+    [Point(1, 2)],
+    {"a": Color.RED},
+    Perm.R | Perm.X,
+    Perm(0),
+    pathlib.PurePath("folder") / "file.txt",
 ]
+
+# A datetime whose time zone is a ZoneInfo, which travels by its key.
+IN_BERLIN = datetime.datetime(2025, 1, 1, 12, tzinfo=zoneinfo.ZoneInfo("Europe/Berlin"))

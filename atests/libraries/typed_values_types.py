@@ -1,8 +1,9 @@
 """Types of TypedValuesLib, which client and server import by this module's name, as the protocol asks."""
 
 from dataclasses import dataclass
-from enum import Enum, IntEnum
-from typing import NamedTuple
+from datetime import datetime
+from enum import Enum, Flag, IntEnum
+from typing import Any, NamedTuple, Protocol, TypedDict
 
 
 @dataclass
@@ -24,3 +25,36 @@ class Color(Enum):
 class Level(IntEnum):
     LOW = 1
     HIGH = 2
+
+
+class Plan(TypedDict):
+    when: datetime
+    point: Point
+
+
+class Overrides(TypedDict, total=False):
+    """As BareMetal's ``QuerySettingsDict``, which its waiting keywords take as ``query_overrides``."""
+
+    timeout: float
+    color: Color
+
+
+class Perm(Flag):
+    R = 4
+    W = 2
+    X = 1
+
+
+class Shape(Protocol):
+    """A protocol that is not ``runtime_checkable``."""
+
+    def area(self) -> float: ...
+
+
+class Serializable(Protocol):
+    """A protocol that names both methods of a form."""
+
+    def __json_form__(self) -> Any: ...
+
+    @classmethod
+    def __from_json_form__(cls, form: Any) -> "Serializable": ...

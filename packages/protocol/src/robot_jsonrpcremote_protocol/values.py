@@ -35,11 +35,12 @@ import types
 import typing
 import uuid
 import weakref
+import zoneinfo
 from collections import OrderedDict
 from collections.abc import Callable, Container, Mapping
 from typing import Any, Final, Literal, NotRequired, Protocol, Self, TypedDict, overload
 
-from typing_extensions import TypeForm, TypeIs
+from typing_extensions import TypeForm, TypeIs, get_type_hints, is_protocol, is_typeddict
 
 if typing.TYPE_CHECKING:
     from _typeshed import DataclassInstance
@@ -227,6 +228,11 @@ _NAMED_TYPES: Final[dict[str, type]] = {
 }
 _NAMES_OF_TYPES: Final[dict[type, str]] = {cls: name for name, cls in _NAMED_TYPES.items()}
 
+# The pure paths, which exist on every system. Their names are those of classes, such as ``pathlib.PurePath``.
+_PURE_PATHS: Final = (pathlib.PurePath, pathlib.PurePosixPath, pathlib.PureWindowsPath)
+# The classes of the values of pure paths: ``PurePath`` makes one of these.
+_PURE_PATH_VALUES: Final = (pathlib.PurePosixPath, pathlib.PureWindowsPath)
+
 _NON_FINITE: Final = {"NaN": math.nan, "Infinity": math.inf, "-Infinity": -math.inf}
 
 
@@ -249,6 +255,9 @@ def type_name(cls: type) -> str:
     if issubclass(cls, pathlib.Path):
         # The concrete classes of the platform, PosixPath and WindowsPath.
         return "Path"
+    if cls in _PURE_PATHS:
+        # By pathlib, which has them on every version: Python 3.13 defines them in pathlib._local.
+        return f"pathlib.{cls.__qualname__}"
     if cls.__module__ == "builtins":
         return cls.__qualname__
     return f"{cls.__module__}.{cls.__qualname__}"
@@ -299,10 +308,12 @@ def _is_enum_type(cls: object) -> TypeIs[type[enum.Enum]]:
 def _has_own_form(cls: object) -> TypeIs[type[HasJsonForm[Any]]]:
     """Whether ``cls`` states its own form, with both methods of the form protocol.
 
-    ``Any``: the form is whatever the class states, which only the class knows.
+    ``Any``: the form is whatever the class states, which only the class knows. A protocol that names the methods
+    builds nothing: no value is of it.
     """
     return (
         isinstance(cls, type)
+        and not is_protocol(cls)
         and callable(getattr(cls, "__json_form__", None))
         and callable(getattr(cls, "__from_json_form__", None))
     )
@@ -315,6 +326,7 @@ def _is_built_from_typed_json(cls: object) -> bool:
         or _is_named_tuple_type(cls)
         or _is_enum_type(cls)
         or cls in _NAMES_OF_TYPES
+        or cls in _PURE_PATHS
         or _has_own_form(cls)
     )
 
@@ -326,6 +338,78 @@ def _form_of[F](value: HasJsonForm[F]) -> F:
     except Exception as error:
         name = type_name(type(value))
         raise TypeError(f"The form of a value of {name!r} cannot be made: {type(error).__name__}: {error}") from None
+
+
+def _flag_form(value: enum.Flag) -> str:
+    """The form of a value of a flag: the name of its member, or else the names of the members that it holds joined by
+    ``|``, followed by the bits that no member names as one decimal number, such as ``"R|X"`` or ``"X|8"``.
+
+    A value without bits is ``""`` unless a member names it. The form is made here rather than taken from ``name``, so
+    that it does not depend on the version of Python.
+    """
+    cls = type(value)
+    name = value.name
+    if name is not None and cls.__members__.get(name) is value:
+        return name
+    parts: list[str] = []
+    known = 0
+    for member in value:
+        parts.append(str(member.name))
+        known |= member.value
+    unknown = value.value & ~known
+    if unknown:
+        parts.append(str(unknown))
+    return "|".join(parts)
+
+
+def _flag_from_form[F: enum.Flag](cls: type[F], form: str) -> F:
+    """The value of the flag ``cls`` for its form; a ``ValueError`` that names a part that is no member or bits that
+    the flag refuses.
+    """
+    value = cls(0)
+    if not form:
+        return value
+    for part in form.split("|"):
+        if part in cls.__members__:
+            value |= cls[part]
+        elif part.isascii() and part.isdecimal():
+            try:
+                value |= cls(int(part))
+            except ValueError:
+                raise ValueError(f"{type_name(cls)} has no bits {part}") from None
+        else:
+            raise ValueError(f"{type_name(cls)} has no member {part!r}")
+    return value
+
+
+def _datetime_form(value: datetime.datetime) -> str:
+    """The form of a ``datetime``: its ISO 8601 text, and for a ``ZoneInfo`` the key of the zone in brackets after the
+    offset, as RFC 9557 writes it, such as ``"2025-01-01T12:00:00+01:00[Europe/Berlin]"``.
+    """
+    zone = value.tzinfo
+    if isinstance(zone, zoneinfo.ZoneInfo) and zone.key:
+        return f"{value.isoformat()}[{zone.key}]"
+    return value.isoformat()
+
+
+def _datetime_from_form(form: str) -> datetime.datetime:
+    """The ``datetime`` of its form: at the same instant in the zone that the brackets name, with its ``fold``.
+
+    Where this side has no zone of that key, as on Windows without ``tzdata``, the ``datetime`` keeps the offset.
+    """
+    if not form.endswith("]"):
+        return datetime.datetime.fromisoformat(form)
+    text, bracket, key = form[:-1].rpartition("[")
+    if not bracket:
+        raise ValueError(f"a time zone starts with '[': {form!r}")
+    value = datetime.datetime.fromisoformat(text)
+    if value.tzinfo is None:
+        raise ValueError(f"a time zone follows an offset: {form!r}")
+    try:
+        zone = zoneinfo.ZoneInfo(key)
+    except (LookupError, ValueError, OSError):
+        return value
+    return value.astimezone(zone)
 
 
 def _from_form[C: HasJsonForm[Any]](cls: type[C], form: object) -> C:
@@ -411,11 +495,14 @@ def _defines_own_pickling(cls: type) -> bool:
 
 
 def _hints(cls: type) -> dict[str, object]:
-    """The type hints of the fields of ``cls``, kept once resolved; none if they cannot be resolved."""
+    """The type hints of the fields of ``cls``, kept once resolved; none if they cannot be resolved.
+
+    ``typing_extensions`` drops ``ReadOnly`` with the other markers also on Python 3.12, where ``typing`` keeps it.
+    """
     hints = _HINTS.get(cls)
     if hints is None:
         try:
-            hints = typing.get_type_hints(cls)
+            hints = get_type_hints(cls)
         except Exception:
             hints = {}
         _HINTS[cls] = hints
@@ -423,12 +510,19 @@ def _hints(cls: type) -> dict[str, object]:
 
 
 def _fixed(hint: object) -> object:
-    """The type that ``hint`` fixes, or ``NOT_DECLARED``: a union fixes only its one member other than ``None``."""
+    """The type that ``hint`` fixes, or ``NOT_DECLARED``.
+
+    A union fixes only its one member other than ``None``. A protocol fixes none: a value of any class can be one.
+    """
     if hint is NOT_DECLARED or hint is Any:
         return NOT_DECLARED
-    if typing.get_origin(hint) in (typing.Union, types.UnionType):
+    origin = typing.get_origin(hint)
+    if origin in (typing.Union, types.UnionType):
         members = [member for member in typing.get_args(hint) if member is not type(None)]
         return _fixed(members[0]) if len(members) == 1 else NOT_DECLARED
+    cls = origin if origin is not None else hint
+    if isinstance(cls, type) and is_protocol(cls):
+        return NOT_DECLARED
     return hint
 
 
@@ -437,10 +531,30 @@ def _class_and_arguments(hint: object) -> tuple[object, tuple[object, ...]]:
     return (origin if origin is not None else hint), typing.get_args(hint)
 
 
+def _is_subclass(cls: type, of: object) -> bool:
+    """Whether ``cls`` is a subclass of the class ``of``; false where ``of`` refuses the check, as a ``TypedDict``,
+    a protocol that is not ``runtime_checkable`` and one with data members do.
+    """
+    if not isinstance(of, type):
+        return False
+    try:
+        return issubclass(cls, of)
+    except TypeError:
+        return False
+
+
+def _key_hints(fixed: object) -> dict[str, object] | None:
+    """The declared types of the keys if ``fixed`` is a ``TypedDict``, which declares a type for each of its keys
+    rather than one for all its values.
+    """
+    cls, _ = _class_and_arguments(fixed)
+    return _hints(cls) if isinstance(cls, type) and is_typeddict(cls) else None
+
+
 def _item_hint(fixed: object, container: type) -> object:
     """The declared type of the items of a list or of the values of a dict, if ``fixed`` declares one."""
     cls, arguments = _class_and_arguments(fixed)
-    if not isinstance(cls, type) or not issubclass(container, cls) or not arguments:
+    if not arguments or not _is_subclass(container, cls):
         return NOT_DECLARED
     if container is dict:
         return arguments[1] if len(arguments) == 2 else NOT_DECLARED
@@ -1006,6 +1120,9 @@ class ValueFormat:
         if isinstance(value, list) and kind is list:
             return [self._encode(item, _item_hint(fixed, list), state) for item in value]
         if self._is_dict(value) and _has_text_keys(value) and not _has_marker(value):
+            key_hints = _key_hints(fixed)
+            if key_hints is not None:
+                return {key: self._encode(item, key_hints.get(key, NOT_DECLARED), state) for key, item in value.items()}
             return {key: self._encode(item, _item_hint(fixed, dict), state) for key, item in value.items()}
         if fixed is not NOT_DECLARED:
             form = self._declared_form(value, fixed, state)
@@ -1041,6 +1158,12 @@ class ValueFormat:
             return _NO_FORM
         if cls is pathlib.Path:
             return value.as_posix() if isinstance(value, pathlib.Path) else _NO_FORM
+        if cls in _PURE_PATHS:
+            # A pure path itself: a concrete Path, which is a PurePath too, keeps its class as without a declared type.
+            if isinstance(value, _PURE_PATH_VALUES) and type(value) in _PURE_PATH_VALUES:
+                if cls is pathlib.PurePath or type(value) is cls:
+                    return value.as_posix()
+            return _NO_FORM
         if not (type(value) is cls or (cls is dict and self._is_dict(value))):
             return _NO_FORM
         if not _is_built_from_typed_json(cls):
@@ -1060,6 +1183,8 @@ class ValueFormat:
             field_hints = _hints(cls)
             names: tuple[str, ...] = getattr(cls, "_fields")
             return [self._encode(item, field_hints.get(name, NOT_DECLARED), state) for name, item in zip(names, value)]
+        if isinstance(value, enum.Flag):
+            return _flag_form(value)
         if isinstance(value, enum.Enum):
             return value.name
         if isinstance(value, float):
@@ -1090,6 +1215,8 @@ class ValueFormat:
         if cls in (datetime.datetime, datetime.date, datetime.time) and isinstance(
             value, (datetime.date, datetime.time)
         ):
+            if isinstance(value, datetime.datetime):
+                return _datetime_form(value)
             return value.isoformat()
         if isinstance(value, datetime.timedelta):
             return value.total_seconds()
@@ -1171,6 +1298,12 @@ class ValueFormat:
             return _NO_FORM
         if issubclass(cls, UnresolvedType):
             raise ValueDoesNotFitError(cls.type_name, data, f"it cannot be imported: {cls.reason}")
+        key_hints = _key_hints(cls)
+        if key_hints is not None:
+            # A TypedDict: a dict, each value by the type of its key.
+            if not isinstance(data, dict):
+                return _NO_FORM
+            return {key: self._decode(item, key_hints.get(key, NOT_DECLARED), state) for key, item in data.items()}
         name = type_name(cls)
 
         def does_not_fit(reason: str) -> ValueDoesNotFitError:
@@ -1189,6 +1322,14 @@ class ValueFormat:
         if cls is float:
             return _NON_FINITE[data] if type(data) is str and data in _NON_FINITE else _NO_FORM
         if not _is_built_from_typed_json(cls):
+            # An abstract container, such as Sequence[X] or Mapping[str, X], builds the list or the dict that was sent,
+            # with the items by the type that encoding gave them.
+            if isinstance(data, list) and _is_subclass(list, cls):
+                item_hint = _item_hint(fixed, list)
+                return [self._decode(member, item_hint, state) for member in data]
+            if isinstance(data, dict) and _is_subclass(dict, cls):
+                item_hint = _item_hint(fixed, dict)
+                return {key: self._decode(member, item_hint, state) for key, member in data.items()}
             return _NO_FORM
         if _is_dataclass_type(cls):
             if not isinstance(data, dict):
@@ -1206,10 +1347,15 @@ class ValueFormat:
         if _is_enum_type(cls):
             if type(data) is not str:
                 raise does_not_fit("its form is the name of a member")
-            try:
+            if data in cls.__members__:
                 return cls[data]
-            except KeyError:
-                raise does_not_fit(f"{name} has no member {data!r}") from None
+            if issubclass(cls, enum.Flag):
+                # Not a member: the names of its members joined by |, with the bits that no member names.
+                try:
+                    return _flag_from_form(cls, data)
+                except ValueError as error:
+                    raise does_not_fit(str(error)) from None
+            raise does_not_fit(f"{name} has no member {data!r}")
         if cls is tuple or cls is set or cls is frozenset:
             if not isinstance(data, list):
                 raise does_not_fit("its form is an array")
@@ -1241,7 +1387,7 @@ class ValueFormat:
             raise does_not_fit("its form is a text")
         try:
             if cls is datetime.datetime:
-                return datetime.datetime.fromisoformat(data)
+                return _datetime_from_form(data)
             if cls is datetime.date:
                 return datetime.date.fromisoformat(data)
             if cls is datetime.time:
@@ -1256,6 +1402,9 @@ class ValueFormat:
                 return bytearray(base64.b64decode(data, validate=True))
             if cls is pathlib.Path:
                 return pathlib.Path(data)
+            if cls is pathlib.PurePath or cls is pathlib.PurePosixPath or cls is pathlib.PureWindowsPath:
+                # PurePath makes the pure path of this system.
+                return cls(data)
         except (ValueError, decimal.InvalidOperation, binascii.Error) as error:
             if isinstance(error, ValueDoesNotFitError):
                 raise

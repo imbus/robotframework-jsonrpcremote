@@ -41,7 +41,7 @@ Probed on Python 3.12 to 3.14 with `typing_extensions` 4.16 and Robot Framework 
 
 ### 1. A protocol fixes no type
 
-`_fixed` gives `NOT_DECLARED` for a protocol and for a generic alias of one, told by `typing_extensions.is_protocol`. So no branch of encoding or decoding sees it: a dict or a list travels as plain JSON, and a protocol that names the methods of a form builds nothing. The check of `decode` still uses the declared hint: a `runtime_checkable` protocol is checked with `isinstance`, any other takes any value.
+`_fixed` gives `NOT_DECLARED` for a protocol and for a generic alias of one, told by `typing_extensions.is_protocol`. So no branch of encoding or decoding sees it: a dict or a list travels as plain JSON, and a protocol that names the methods of a form builds nothing. `_has_own_form` takes no protocol either, so that a `__type__` that names one fails as a class without a form instead of giving `None`. The check of `decode` still uses the declared hint: a `runtime_checkable` protocol is checked with `isinstance`, any other takes any value.
 
 Alternative: catch the `TypeError` in `_item_hint` only. That fixes the crash, but leaves the decoding by a protocol with the methods of a form. Rejected.
 
@@ -75,7 +75,7 @@ Alternatives: an array of names, which changes the form of a single member; the 
 
 ### 6. Pure paths travel in the form of `Path` and stay pure paths
 
-`PurePath`, `PurePosixPath` and `PureWindowsPath` become kinds with a form: a value whose class is exactly `PurePosixPath` or `PureWindowsPath` travels as `as_posix()` where its place declares that class or `PurePath`. Only the form is that of `Path`; no pure path becomes a `Path`. Decoding builds `cls(text)`: a `PurePosixPath` or a `PureWindowsPath` on any system, and for `PurePath` the pure path of the receiver's system, as Robot Framework builds it from text. A `PureWindowsPath` from a Windows client at a place that declares `PurePath` thus becomes a `PurePosixPath` on a Linux server, as a `Path` becomes the path of the receiver's system. A concrete `Path` at a place that declares `PurePath` travels as without a declared type and stays a `Path`. Their names in `__type__` are those of the library definition, `pathlib.PurePath` and the others, which `type_name` already gives.
+`PurePath`, `PurePosixPath` and `PureWindowsPath` become kinds with a form: a value whose class is exactly `PurePosixPath` or `PureWindowsPath` travels as `as_posix()` where its place declares that class or `PurePath`. Only the form is that of `Path`; no pure path becomes a `Path`. Decoding builds `cls(text)`: a `PurePosixPath` or a `PureWindowsPath` on any system, and for `PurePath` the pure path of the receiver's system, as Robot Framework builds it from text. A `PureWindowsPath` from a Windows client at a place that declares `PurePath` thus becomes a `PurePosixPath` on a Linux server, as a `Path` becomes the path of the receiver's system. A concrete `Path` at a place that declares `PurePath` travels as without a declared type and stays a `Path`. Their names in `__type__` and in the library definition are `pathlib.PurePath` and the others: `type_name` names them by `pathlib`, since Python 3.13 defines them in `pathlib._local`, which 3.12 and 3.14 do not have.
 
 ### 7. A `ZoneInfo` travels after the offset, as RFC 9557 writes it
 

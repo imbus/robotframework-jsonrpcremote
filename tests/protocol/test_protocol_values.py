@@ -18,6 +18,7 @@ import threading
 import types
 import uuid
 import weakref
+import zoneinfo
 from collections import OrderedDict
 from typing import Annotated, Any, ClassVar, Literal, Optional, Protocol, TypedDict, assert_type
 
@@ -29,28 +30,37 @@ from value_types import (
     Color,
     Event,
     ExtVector,
+    FormLike,
     HalfForm,
     Holder,
     Holding,
+    IPerm,
+    Items,
     Label,
     Labelled,
     LabelledCart,
     Level,
+    Limits,
     Mode,
     Notebook,
     Nothing,
     Outer,
     Pair,
     Partial,
+    Perm,
+    Plan,
     Point,
     Refusing,
     RefusingWithValueError,
+    Shape,
     SlottedCart,
     Span,
     Text,
     Unhashable,
+    Unresolvable,
     Vector,
     Widget,
+    WithSize,
     Wrapping,
     numbers,
 )
@@ -386,6 +396,255 @@ def test_decoding_a_form_that_does_not_fit_its_declared_type_fails(value_format:
     with pytest.raises(ValueDoesNotFitError, match="datetime") as error:
         value_format.decode("abc", datetime.datetime)
     assert error.value.type_name == "datetime"
+
+
+# --- protocols ------------------------------------------------------------------------------------------------------
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    ("declared", "list_of_them"),
+    [(Shape, list[Shape]), (WithSize, list[WithSize])],
+    ids=["not runtime_checkable", "with a data member"],
+)
+def test_a_protocol_declares_no_type(value_format: ValueFormat, declared: Any, list_of_them: Any) -> None:
+    # Python refuses issubclass() with these protocols, which encoding must not ask.
+    assert value_format.encode({"a": 1}, declared) == {"a": 1}
+    assert value_format.encode([1], declared) == [1]
+    assert value_format.encode([1], list_of_them) == [1]
+
+
+def test_a_generic_protocol_gives_no_type_to_items() -> None:
+    # issubclass(list, Items) is true, yet a protocol declares no type, also not for the items.
+    assert WITHOUT_PICKLES.encode([Point(1, 2)], Items[Point]) == [{TYPE_KEY: "value_types.Point", "x": 1, "y": 2}]
+
+
+@FORMATS
+def test_a_protocol_that_names_the_methods_of_a_form_builds_nothing(value_format: ValueFormat) -> None:
+    decoded: object = value_format.decode([3, 4], FormLike)
+    assert decoded == [3, 4]
+    with pytest.raises(ValueDoesNotFitError, match="typed JSON builds only"):
+        value_format.decode({TYPE_KEY: type_name(FormLike), "value": [3, 4]})
+
+
+# --- TypedDict -----------------------------------------------------------------------------------------------------
+
+_PLAN: Plan = {"when": _UTC_TIME, "point": Point(1, 2)}
+_PLAN_FORM: JsonValue = {"when": "2025-12-18T14:30:00+00:00", "point": {"x": 1, "y": 2}}
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    ("declared", "list_of_them"),
+    [(Plan, list[Plan]), (Plan | None, list[Plan | None])],
+    ids=["Plan", "Plan | None"],
+)
+def test_a_declared_typeddict_travels_by_the_types_of_its_keys(
+    value_format: ValueFormat, declared: Any, list_of_them: Any
+) -> None:
+    assert value_format.encode(_PLAN, declared) == _PLAN_FORM
+    assert value_format.encode([_PLAN], list_of_them) == [_PLAN_FORM]
+    assert _same(value_format.decode(_PLAN_FORM, declared), _PLAN)
+    assert _same(value_format.decode([_PLAN_FORM], list_of_them), [_PLAN])
+
+
+@FORMATS
+def test_a_key_with_markers_counts_by_its_type(value_format: ValueFormat) -> None:
+    # NotRequired[ReadOnly[Decimal]] of typing_extensions, whose ReadOnly typing.get_type_hints keeps on 3.12.
+    assert value_format.encode({"limit": decimal.Decimal("1.5")}, Limits) == {"limit": "1.5"}
+    assert _same(value_format.decode({"limit": "1.5"}, Limits), {"limit": decimal.Decimal("1.5")})
+
+
+def test_a_key_that_a_typeddict_does_not_name_travels_as_without_a_declared_type() -> None:
+    encoded = WITHOUT_PICKLES.encode({"point": Point(1, 2), "extra": (1, 2)}, Plan)
+
+    assert encoded == {"point": {"x": 1, "y": 2}, "extra": {TYPE_KEY: "tuple", "value": [1, 2]}}
+    decoded: object = WITHOUT_PICKLES.decode(encoded, Plan)
+    assert decoded == {"point": Point(1, 2), "extra": (1, 2)}
+    assert WITHOUT_PICKLES.encode({"when": _UTC_TIME}, Unresolvable) == {
+        "when": {TYPE_KEY: "datetime", "value": "2025-12-18T14:30:00+00:00"}
+    }
+
+
+@FORMATS
+def test_a_list_for_a_declared_typeddict_travels_as_without_one(value_format: ValueFormat) -> None:
+    # Python refuses issubclass(list, Plan), which encoding must not ask.
+    assert value_format.encode([1, 2], Plan) == [1, 2]
+
+
+# --- abstract containers -------------------------------------------------------------------------------------------
+
+_SEQUENCES = [
+    collections.abc.Sequence[Point],
+    collections.abc.Iterable[Point],
+    collections.abc.Collection[Point],
+    collections.abc.MutableSequence[Point],
+    collections.abc.Sequence[Point] | None,
+]
+_MAPPINGS = [
+    collections.abc.Mapping[str, Color],
+    collections.abc.MutableMapping[str, Color],
+    collections.abc.Mapping[str, Color] | None,
+]
+
+
+@FORMATS
+@pytest.mark.parametrize("declared", _SEQUENCES, ids=repr)
+def test_an_abstract_container_of_a_list_declares_the_type_of_its_items(
+    value_format: ValueFormat, declared: Any
+) -> None:
+    encoded = value_format.encode([Point(1, 2)], declared)
+
+    assert encoded == [{"x": 1, "y": 2}]
+    assert _same(value_format.decode(encoded, declared), [Point(1, 2)])
+
+
+@FORMATS
+@pytest.mark.parametrize("declared", _MAPPINGS, ids=repr)
+def test_an_abstract_container_of_a_dict_declares_the_type_of_its_values(
+    value_format: ValueFormat, declared: Any
+) -> None:
+    encoded = value_format.encode({"a": Color.RED}, declared)
+
+    assert encoded == {"a": "RED"}
+    assert _same(value_format.decode(encoded, declared), {"a": Color.RED})
+
+
+def test_a_tuple_for_an_abstract_container_keeps_its_class() -> None:
+    encoded = WITHOUT_PICKLES.encode((Point(1, 2),), collections.abc.Sequence[Point])
+
+    assert encoded == {TYPE_KEY: "tuple", "value": [{TYPE_KEY: "value_types.Point", "x": 1, "y": 2}]}
+    assert _same(WITHOUT_PICKLES.decode(encoded, collections.abc.Sequence[Point]), (Point(1, 2),))
+
+
+# --- flags ---------------------------------------------------------------------------------------------------------
+
+FLAG_FORMS = [
+    (Perm.R, "R"),
+    (Perm.R | Perm.X, "R|X"),
+    (Perm.R | Perm.W, "RW"),
+    (Perm.R | Perm.W | Perm.X, "R|W|X"),
+    (Perm(0), ""),
+    (IPerm(9), "X|8"),
+    (IPerm(0), ""),
+]
+
+
+@FORMATS
+@pytest.mark.parametrize(("value", "form"), FLAG_FORMS, ids=repr)
+def test_a_flag_travels_as_the_names_of_its_members(value_format: ValueFormat, value: Any, form: str) -> None:
+    assert value_format.encode(value, type(value)) == form
+    assert _same(value_format.decode(form, type(value)), value)
+
+
+@pytest.mark.parametrize(("value", "form"), FLAG_FORMS, ids=repr)
+def test_a_flag_without_a_declared_type_names_its_class(value: Any, form: str) -> None:
+    encoded = WITHOUT_PICKLES.encode(value)
+
+    assert encoded == {TYPE_KEY: type_name(type(value)), "value": form}
+    assert _same(WITHOUT_PICKLES.decode(encoded), value)
+
+
+@pytest.mark.parametrize(
+    ("form", "reason"),
+    [("R|Q", "has no member 'Q'"), ("R|8", "has no bits 8"), ("R||X", "has no member ''")],
+    ids=["no member", "bits that it refuses", "an empty part"],
+)
+def test_a_flag_that_does_not_fit_names_the_part(form: str, reason: str) -> None:
+    with pytest.raises(ValueDoesNotFitError, match=rf"value_types\.Perm: value_types\.Perm {re.escape(reason)}"):
+        WITHOUT_PICKLES.decode(form, Perm)
+
+
+# --- pure paths ----------------------------------------------------------------------------------------------------
+
+
+@FORMATS
+def test_pure_paths_travel_as_a_text_with_slashes(value_format: ValueFormat) -> None:
+    assert value_format.encode(pathlib.PurePosixPath("tmp/x"), pathlib.PurePath) == "tmp/x"
+    # PurePath makes the pure path of this system.
+    assert _same(value_format.decode("tmp/x", pathlib.PurePath), pathlib.PurePath("tmp/x"))
+    # Each pure class exists on every system.
+    assert value_format.encode(pathlib.PureWindowsPath(r"C:\tmp\x"), pathlib.PureWindowsPath) == "C:/tmp/x"
+    assert _same(value_format.decode("C:/tmp/x", pathlib.PureWindowsPath), pathlib.PureWindowsPath(r"C:\tmp\x"))
+    assert _same(value_format.decode("tmp/x", pathlib.PurePosixPath), pathlib.PurePosixPath("tmp/x"))
+
+
+@pytest.mark.parametrize("value", [pathlib.PurePosixPath("tmp/x"), pathlib.PureWindowsPath(r"C:\tmp\x")], ids=repr)
+def test_a_pure_path_without_a_declared_type_names_its_class(value: pathlib.PurePath) -> None:
+    encoded = WITHOUT_PICKLES.encode(value)
+
+    assert encoded == {TYPE_KEY: f"pathlib.{type(value).__name__}", "value": value.as_posix()}
+    assert _same(WITHOUT_PICKLES.decode(encoded), value)
+
+
+def test_pure_paths_are_named_by_pathlib() -> None:
+    # Python 3.13 defines them in pathlib._local, which 3.12 and 3.14 do not have.
+    assert [type_name(cls) for cls in (pathlib.PurePath, pathlib.PurePosixPath, pathlib.PureWindowsPath)] == [
+        "pathlib.PurePath",
+        "pathlib.PurePosixPath",
+        "pathlib.PureWindowsPath",
+    ]
+
+
+@FORMATS
+def test_a_path_for_a_declared_pure_path_stays_a_path(value_format: ValueFormat) -> None:
+    encoded = value_format.encode(_PATH, pathlib.PurePath)
+
+    assert encoded != _PATH_FORM
+    assert _same(value_format.decode(encoded, pathlib.PurePath), _PATH)
+
+
+# --- time zones ----------------------------------------------------------------------------------------------------
+
+# On Windows, zoneinfo has its zones from the package tzdata, a dev dependency there.
+_BERLIN = zoneinfo.ZoneInfo("Europe/Berlin")
+_IN_BERLIN = datetime.datetime(2025, 1, 1, 12, tzinfo=_BERLIN)
+_IN_BERLIN_FORM = "2025-01-01T12:00:00+01:00[Europe/Berlin]"
+
+
+@FORMATS
+def test_a_datetime_with_a_zoneinfo_names_its_time_zone(value_format: ValueFormat) -> None:
+    assert value_format.encode(_IN_BERLIN, datetime.datetime) == _IN_BERLIN_FORM
+
+    decoded = value_format.decode(_IN_BERLIN_FORM, datetime.datetime)
+
+    assert decoded == _IN_BERLIN
+    assert decoded.tzinfo is _BERLIN
+
+
+def test_a_datetime_with_a_zoneinfo_names_its_time_zone_in_typed_json() -> None:
+    encoded = WITHOUT_PICKLES.encode(_IN_BERLIN)
+
+    assert encoded == {TYPE_KEY: "datetime", "value": _IN_BERLIN_FORM}
+    decoded = WITHOUT_PICKLES.decode(encoded)
+    assert isinstance(decoded, datetime.datetime)
+    assert decoded.tzinfo is _BERLIN
+
+
+@FORMATS
+def test_the_repeated_hour_keeps_its_fold(value_format: ValueFormat) -> None:
+    value = datetime.datetime(2025, 10, 26, 2, 30, fold=1, tzinfo=_BERLIN)
+
+    decoded = value_format.decode(value_format.encode(value, datetime.datetime), datetime.datetime)
+
+    assert decoded.fold == 1
+    assert decoded.utcoffset() == datetime.timedelta(hours=1)
+    assert decoded.tzinfo is _BERLIN
+
+
+def test_a_time_zone_that_this_side_does_not_have_keeps_the_offset() -> None:
+    decoded = WITHOUT_PICKLES.decode("2025-01-01T12:00:00+01:00[Nowhere/Nothing]", datetime.datetime)
+
+    assert decoded == datetime.datetime(2025, 1, 1, 12, tzinfo=datetime.timezone(datetime.timedelta(hours=1)))
+    assert decoded.tzinfo == datetime.timezone(datetime.timedelta(hours=1))
+
+
+@pytest.mark.parametrize(
+    "form", ["2025-01-01T12:00:00[Europe/Berlin]", "2025-01-01T12:00:00+01:00Europe/Berlin]"], ids=repr
+)
+def test_a_time_zone_without_an_offset_or_a_bracket_does_not_fit(form: str) -> None:
+    with pytest.raises(ValueDoesNotFitError, match="datetime"):
+        WITHOUT_PICKLES.decode(form, datetime.datetime)
 
 
 # --- the declared type, checked -------------------------------------------------------------------------------------

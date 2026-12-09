@@ -84,15 +84,16 @@ shows how suites and libraries use them.
   | dataclass | an object with its fields |
   | named tuple | an array of its items, by position |
   | member of an enum | its name, such as `"RED"` |
+  | value of a flag that is no member | the names of its members joined by `\|`, followed by the bits that no member names as one decimal number, such as `"R\|X"` or `"X\|8"`, and `""` for no bits |
   | `tuple`, `set`, `frozenset` | an array of the items |
   | `dict` with keys other than strings | an array of `[key, value]` pairs |
   | `OrderedDict` | an object, or an array of pairs where its keys are not strings |
   | `float` `NaN`, `Infinity`, `-Infinity` | `"NaN"`, `"Infinity"`, `"-Infinity"` |
-  | `datetime`, `date`, `time` | an ISO 8601 string, with the offset where the value has a time zone, such as `"2025-12-18T14:30:00+00:00"` |
+  | `datetime`, `date`, `time` | an ISO 8601 string, with the offset where the value has a time zone, such as `"2025-12-18T14:30:00+00:00"`. A `datetime` whose time zone is a `ZoneInfo` has the key of the zone in brackets after the offset, as RFC 9557 writes it, such as `"2025-01-01T12:00:00+01:00[Europe/Berlin]"`; a receiver that has no zone of that key keeps the offset |
   | `timedelta` | its seconds, as a number, such as `90.5` |
   | `Decimal`, `UUID` | a string, such as `"123.45"` |
   | `bytes`, `bytearray` | a Base64 string |
-  | `Path` | a string with `/` as the separator |
+  | `Path`, `PurePath`, `PurePosixPath`, `PureWindowsPath` | a string with `/` as the separator; the receiver builds the class that the type names, and for `Path` and `PurePath` the path of its own system |
   | `slice` | an array of its start, stop and step, such as `[1, null, null]` |
   | a class that defines `__json_form__` and `__from_json_form__` | what `__json_form__` gives, whose parts are values, and which is no object with the key `__type__`, `__ref__` or `__pickled__`; the receiver builds the object with `__from_json_form__`. A form that is `null`, a typed value or a reference travels as `{"__type__", "value"}` also for a declared type, and an object that pickle cannot copy travels in its form also with pickles |
 
@@ -102,6 +103,16 @@ shows how suites and libraries use them.
   type. A value that is not of its declared type, also one of a subclass of the
   declared kind, such as a subclass of `float`, travels as if no type were
   declared, and `null` is always `None`.
+- A declared `TypedDict` declares the type of the value of each of its keys:
+  the value of a key travels in the form of its type, and the value of a key
+  that the `TypedDict` does not name as if no type were declared. The whole is
+  an object, which the receiver builds as a dict.
+- An abstract container of a list or of a dict, such as `Sequence[X]`,
+  `Iterable[X]` or `Mapping[str, X]`, declares the type of its items as
+  `list[X]` and `dict[str, X]` do, and the receiver builds a list or a dict. A
+  value of another kind, such as a tuple, travels as if no type were declared.
+- A protocol declares no type: a value at its place travels as if no type were
+  declared.
 - Where the signature declares no type, as with `Any`, without a type hint or
   with a union of several types other than `None`, and no pickles are agreed,
   the value names its type in the key `__type__`. A dataclass carries its fields
