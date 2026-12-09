@@ -57,25 +57,28 @@ _TRUE_TEXTS = ("TRUE", "YES", "ON", "1")
 _FALSE_TEXTS = ("FALSE", "NO", "OFF", "0", "NONE", "")
 
 
-def _truth_value(value: str) -> bool:
-    """The type of the default of --pickles from ROBOT_JSONRPC_PICKLES; argparse calls it for a text default."""
-    if value.upper() in _TRUE_TEXTS:
-        return True
-    if value.upper() in _FALSE_TEXTS:
-        return False
-    raise argparse.ArgumentTypeError(
-        f"invalid value of ROBOT_JSONRPC_PICKLES: {value!r} (choose from true, yes, on, 1, false, no, off, 0, none "
-        "or nothing)"
-    )
+def _truth_value(variable: str) -> Callable[[str], bool]:
+    """The type of a default from the environment variable ``variable``; argparse calls it for a text default."""
+
+    def truth_value(value: str) -> bool:
+        if value.upper() in _TRUE_TEXTS:
+            return True
+        if value.upper() in _FALSE_TEXTS:
+            return False
+        raise argparse.ArgumentTypeError(
+            f"invalid value of {variable}: {value!r} (choose from true, yes, on, 1, false, no, off, 0, none or nothing)"
+        )
+
+    return truth_value
 
 
-class _PicklesOption(argparse.BooleanOptionalAction):
-    """``--pickles`` and ``--no-pickles``; a text default from the environment is read as a truth value."""
+class _TruthOption(argparse.BooleanOptionalAction):
+    """``--name`` and ``--no-name``; a text default from the environment variable ``variable`` is a truth value."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, variable: str, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # Set after the fact: BooleanOptionalAction takes no type, and argparse only uses it for a text default.
-        self.type = _truth_value
+        self.type = _truth_value(variable)
 
 
 class _PipeOption(argparse.Action):
@@ -140,12 +143,19 @@ async def handle_client(
     libraries: Sequence[str] | None,
     send_tracebacks: bool,
     pickles: bool = True,
+    object_access: bool = True,
 ) -> None:
     addr = writer.get_extra_info("peername")
     logger.debug("Client connected from %s", addr)
 
     peer = JsonRpcPeer(reader, writer, send_tracebacks=send_tracebacks)
-    endpoint = RobotServerEndpoint(remote_context=remote_context, libraries=libraries, verbose=verbose, pickles=pickles)
+    endpoint = RobotServerEndpoint(
+        remote_context=remote_context,
+        libraries=libraries,
+        verbose=verbose,
+        pickles=pickles,
+        object_access=object_access,
+    )
     peer.attach_endpoint(endpoint)
     task = asyncio.current_task()
     assert task is not None
@@ -190,9 +200,12 @@ async def run_tcp_server(
     libraries: Sequence[str] | None,
     send_tracebacks: bool,
     pickles: bool = True,
+    object_access: bool = True,
 ) -> None:
     def client_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> Awaitable[None]:
-        return handle_client(remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles)
+        return handle_client(
+            remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access
+        )
 
     server = await asyncio.start_server(client_handler, addresses, port)
     bind_targets = ", ".join(str(sock.getsockname()) for sock in server.sockets or [])
@@ -207,9 +220,12 @@ async def run_pipe_server(
     libraries: Sequence[str] | None,
     send_tracebacks: bool,
     pickles: bool = True,
+    object_access: bool = True,
 ) -> None:
     def client_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> Awaitable[None]:
-        return handle_client(remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles)
+        return handle_client(
+            remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access
+        )
 
     server = await start_pipe_server(client_handler, pipe_name)
     logger.info("Robot JSON-RPC Remote Server listening on the pipe %s", pipe_address(pipe_name))
@@ -248,10 +264,13 @@ async def run_stdio_server(
     libraries: Sequence[str] | None,
     send_tracebacks: bool,
     pickles: bool = True,
+    object_access: bool = True,
 ) -> None:
     reader, writer = await open_stdio_connection()
     logger.info("Robot JSON-RPC Remote Server serving on stdio")
-    await _serve_single_client(remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles)
+    await _serve_single_client(
+        remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access
+    )
 
 
 async def run_pipe_client(
@@ -261,10 +280,13 @@ async def run_pipe_client(
     libraries: Sequence[str] | None,
     send_tracebacks: bool,
     pickles: bool = True,
+    object_access: bool = True,
 ) -> None:
     reader, writer = await open_pipe_connection(pipe_name)
     logger.info("Robot JSON-RPC Remote Server serving the client of the pipe %s", pipe_address(pipe_name))
-    await _serve_single_client(remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles)
+    await _serve_single_client(
+        remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access
+    )
 
 
 async def _serve_single_client(
@@ -275,11 +297,12 @@ async def _serve_single_client(
     libraries: Sequence[str] | None,
     send_tracebacks: bool,
     pickles: bool = True,
+    object_access: bool = True,
 ) -> None:
     """Serve the one client of a connection, and stop the server when the connection ends."""
     loop = asyncio.get_running_loop()
     client_task = asyncio.ensure_future(
-        handle_client(remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles)
+        handle_client(remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access)
     )
     stopping: set["asyncio.Task[None]"] = set()
 
@@ -320,21 +343,24 @@ async def run_server_async(
     verbose: bool,
     send_tracebacks: bool,
     pickles: bool = True,
+    object_access: bool = True,
 ) -> None:
     if mode == "tcp":
-        await run_tcp_server(remote_context, addresses, port, verbose, libraries, send_tracebacks, pickles)
+        await run_tcp_server(
+            remote_context, addresses, port, verbose, libraries, send_tracebacks, pickles, object_access
+        )
         return
 
     if mode == "stdio":
-        await run_stdio_server(remote_context, verbose, libraries, send_tracebacks, pickles)
+        await run_stdio_server(remote_context, verbose, libraries, send_tracebacks, pickles, object_access)
         return
 
     if mode == "pipe":
-        await run_pipe_client(remote_context, pipe_name, verbose, libraries, send_tracebacks, pickles)
+        await run_pipe_client(remote_context, pipe_name, verbose, libraries, send_tracebacks, pickles, object_access)
         return
 
     if mode == "pipe-server":
-        await run_pipe_server(remote_context, pipe_name, verbose, libraries, send_tracebacks, pickles)
+        await run_pipe_server(remote_context, pipe_name, verbose, libraries, send_tracebacks, pickles, object_access)
         return
 
     assert_never(mode)
@@ -350,6 +376,7 @@ def run_server(
     verbose: bool,
     send_tracebacks: bool,
     pickles: bool = True,
+    object_access: bool = True,
 ) -> None:
     global _server_start_error
     try:
@@ -364,6 +391,7 @@ def run_server(
                 verbose=verbose,
                 send_tracebacks=send_tracebacks,
                 pickles=pickles,
+                object_access=object_access,
             )
         )
     except Exception as error:
@@ -401,10 +429,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--pickles",
-        action=_PicklesOption,
+        action=_TruthOption,
+        variable="ROBOT_JSONRPC_PICKLES",
         default=os.environ.get("ROBOT_JSONRPC_PICKLES", True),
         help="Read and send pickles, which carry Python objects that JSON cannot hold between Python peers "
         "(default: on, or ROBOT_JSONRPC_PICKLES)",
+    )
+    parser.add_argument(
+        "--object-access",
+        action=_TruthOption,
+        variable="ROBOT_JSONRPC_OBJECT_ACCESS",
+        default=os.environ.get("ROBOT_JSONRPC_OBJECT_ACCESS", True),
+        help="Let clients read the attributes of the objects that stay on the server, call their methods and apply "
+        "operations to them (default: on, or ROBOT_JSONRPC_OBJECT_ACCESS)",
     )
 
     mode_group = parser.add_argument_group("server mode")
@@ -559,6 +596,7 @@ def run() -> None:
             args.verbose,
             args.send_tracebacks,
             args.pickles,
+            args.object_access,
         ),
         name="RobotJsonRpcRemoteServerThread",
     )

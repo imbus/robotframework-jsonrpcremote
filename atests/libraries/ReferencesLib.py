@@ -6,9 +6,10 @@ It keeps only weak references to the carts that it opens, so a cart lives as lon
 import threading
 import time
 import weakref
-from typing import ClassVar
+from collections.abc import Iterator
+from typing import Any, ClassVar
 
-from references_types import Cart, CartRef
+from references_types import Cart, CartRef, Label
 
 
 class SlottedCart:
@@ -47,6 +48,84 @@ class ThreadBound:
         ThreadBound.alive -= 1
         if threading.get_ident() != self.thread:
             ThreadBound.violations.append("deleted in another thread")
+
+
+class Recorder:
+    """An object that records each attribute that is read of it and each operation on it; pickle cannot copy it.
+
+    It does not record ``__class__``, which ``isinstance()`` reads of any object whose type it does not match.
+    """
+
+    def __init__(self) -> None:
+        object.__setattr__(self, "_uses", [])
+        object.__setattr__(self, "_lock", threading.Lock())
+
+    def __getattribute__(self, name: str) -> Any:
+        if name != "__class__":
+            object.__getattribute__(self, "_uses").append(name)
+        return object.__getattribute__(self, name)
+
+    def __bool__(self) -> bool:
+        object.__getattribute__(self, "_uses").append("bool")
+        return True
+
+    def __repr__(self) -> str:
+        return "<Recorder>"
+
+
+class MissingItemError(AttributeError):
+    """What a shelf raises for an attribute that it does not have: a subclass of ``AttributeError``."""
+
+
+class Shelf:
+    """A sequence with ``__getitem__`` and ``__len__`` only, as some extension types are; pickle cannot copy it."""
+
+    def __init__(self, *items: str) -> None:
+        self.items = list(items)
+        self.lock = threading.Lock()
+
+    def __getitem__(self, index: int) -> str:
+        return self.items[index]
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+    def __getattr__(self, name: str) -> Any:
+        raise MissingItemError(f"the shelf has no {name}")
+
+    def __repr__(self) -> str:
+        return f"<Shelf with {len(self.items)} items>"
+
+
+class Factory:
+    """An object that pickle cannot copy, whose method makes an object late, for a call that the client gives up."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+
+    def make_later(self, seconds: float) -> ThreadBound:
+        time.sleep(seconds)
+        return ThreadBound()
+
+
+class Greeter:
+    """A callable object that pickle cannot copy, which takes a named argument."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+
+    def __call__(self, name: str, greeting: str = "Hello") -> str:
+        return f"{greeting}, {name}"
+
+
+# The numbers that the generators of ``Numbers`` produced, in order.
+_PRODUCED: list[int] = []
+
+
+def _numbers(count: int) -> Iterator[int]:
+    for number in range(1, count + 1):
+        _PRODUCED.append(number)
+        yield number
 
 
 def _cart_ref(value: str | Cart) -> CartRef:
@@ -120,6 +199,40 @@ class ReferencesLib:
 
     def thread_bound_alive(self) -> int:
         return ThreadBound.alive
+
+    def change_cart_name(self, cart: Cart, name: str) -> None:
+        cart.name = name
+
+    def open_label(self, text: str = "OK") -> Label:
+        return Label(text)
+
+    def numbers(self, count: int = 10) -> Iterator[int]:
+        """A generator of the numbers from 1 to ``count``, which records each number that it produces."""
+        _PRODUCED.clear()
+        return _numbers(count)
+
+    def produced_items(self) -> list[int]:
+        """The numbers that the generator of the last ``Numbers`` produced so far."""
+        return list(_PRODUCED)
+
+    def take_anything(self, value):
+        """Takes any value as it arrives, without a type that Robot Framework would convert it to."""
+
+    def open_shelf(self) -> Shelf:
+        return Shelf("apple", "pear")
+
+    def open_factory(self) -> Factory:
+        return Factory()
+
+    def open_greeter(self) -> Greeter:
+        return Greeter()
+
+    def open_recorder(self) -> Recorder:
+        return Recorder()
+
+    def uses_of(self, recorder: Recorder) -> list[str]:
+        """What was read of ``recorder`` and done with it, without this read."""
+        return list(object.__getattribute__(recorder, "_uses"))
 
     def wait_a_moment(self, seconds: float = 1.0) -> None:
         """Keeps the thread that runs the keywords busy."""

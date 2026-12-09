@@ -1,8 +1,10 @@
 import asyncio
+import builtins
 import contextlib
 import datetime
 import io
 import math
+import operator
 import pickle
 import sys
 import threading
@@ -11,7 +13,7 @@ import typing
 from concurrent.futures import Future, InvalidStateError
 from pathlib import Path
 from queue import Empty, Queue
-from typing import Any, Callable, ClassVar, Mapping, Protocol, Sequence, TypeVar, cast
+from typing import Any, Callable, ClassVar, Final, Mapping, Protocol, Sequence, TypeVar, cast
 
 from robot import result, running
 from robot.api import TestSuite, get_model
@@ -26,6 +28,7 @@ from robot.utils import NOT_SET, DotDict, ErrorDetails, escape, text
 from jsonrpcpeer import JsonRpcErrorCode, JsonRpcResponseError
 from robot_jsonrpcremote_protocol import (
     NOT_DECLARED,
+    OBJECT_ERRORS,
     PICKLED_KEY,
     REF_KEY,
     TYPE_KEY,
@@ -283,26 +286,8 @@ def _decode_arguments(
     types = spec.types
 
     def decode(data: AnyType, label: str, argument: str | None) -> Any:
-        try:
-            # Unchecked: Robot Framework converts what decoding leaves, as for a local library.
-            return value_format.decode(
-                data, _hint_of(types.get(argument) if argument is not None else None), check=False
-            )
-        except PickleNotAgreedError:
-            reason = "no pickles are agreed" if server_reads_pickles else "the server reads no pickles"
-            raise JsonRpcResponseError(
-                JsonRpcErrorCode.INVALID_PARAMS, f"Argument '{label}' is a pickle, but {reason}."
-            ) from None
-        except UnknownReferenceError:
-            # Not for Robot Framework to convert: the library would get the reference instead of an object.
-            raise JsonRpcResponseError(
-                JsonRpcErrorCode.INVALID_PARAMS, f"Argument '{label}' refers to no object that this session holds."
-            ) from None
-        except ValueDoesNotFitError as error:
-            if _robot_converts(error.type_name) and not (type(data) is dict and _has_marker(data)):
-                # Robot Framework converts the value itself, or fails as it would for a local library.
-                return data
-            raise JsonRpcResponseError(JsonRpcErrorCode.INVALID_PARAMS, error.describe("Argument", label)) from None
+        hint = _hint_of(types.get(argument) if argument is not None else None)
+        return _decode_argument(data, label, hint, value_format, server_reads_pickles, robot_converts=True)
 
     named = set(positional) | set(spec.named_only)
     decoded_args = []
@@ -311,6 +296,30 @@ def _decode_arguments(
         decoded_args.append(decode(data, argument or str(index + 1), argument))
     decoded_kwargs = {key: decode(data, key, key if key in named else spec.var_named) for key, data in kwargs.items()}
     return decoded_args, decoded_kwargs
+
+
+def _decode_argument(
+    data: AnyType, label: str, hint: Any, value_format: ValueFormat, server_reads_pickles: bool, robot_converts: bool
+) -> Any:
+    """An argument from the value format of its client; ``robot_converts`` if Robot Framework converts it later."""
+    try:
+        # Unchecked: Robot Framework converts what decoding leaves, as for a local library.
+        return value_format.decode(data, hint, check=False)
+    except PickleNotAgreedError:
+        reason = "no pickles are agreed" if server_reads_pickles else "the server reads no pickles"
+        raise JsonRpcResponseError(
+            JsonRpcErrorCode.INVALID_PARAMS, f"Argument '{label}' is a pickle, but {reason}."
+        ) from None
+    except UnknownReferenceError:
+        # Not for Robot Framework to convert: the library would get the reference instead of an object.
+        raise JsonRpcResponseError(
+            JsonRpcErrorCode.INVALID_PARAMS, f"Argument '{label}' refers to no object that this session holds."
+        ) from None
+    except ValueDoesNotFitError as error:
+        if robot_converts and _robot_converts(error.type_name) and not (type(data) is dict and _has_marker(data)):
+            # Robot Framework converts the value itself, or fails as it would for a local library.
+            return data
+        raise JsonRpcResponseError(JsonRpcErrorCode.INVALID_PARAMS, error.describe("Argument", label)) from None
 
 
 def _has_marker(data: dict[str, Any]) -> bool:
@@ -367,6 +376,80 @@ def _robot_run_keyword(
         keyword_result.args = ()
 
     return _encode_return_value(r, kw.args.return_type, value_format)
+
+
+# What `robot/operation` does with the object, its first operand, and the other operands; by the names of OPERATIONS.
+OPERATIONS_OF_OBJECTS: Final[dict[str, Callable[..., object]]] = {
+    "eq": operator.eq,
+    "ne": operator.ne,
+    "lt": operator.lt,
+    "le": operator.le,
+    "gt": operator.gt,
+    "ge": operator.ge,
+    "bool": bool,
+    "len": len,
+    "contains": operator.contains,
+    "getitem": operator.getitem,
+    "iter": iter,
+    "next": next,
+    "call": operator.call,
+}
+
+# What an object request does with the object, the decoded positional arguments and the decoded named arguments.
+ObjectAction = Callable[[object, list[Any], dict[str, Any]], object]
+
+# The built-in exceptions that the error of an object request names, also for an exception of a subclass.
+_KEPT_ERRORS: Final[tuple[type[Exception], ...]] = tuple(getattr(builtins, name) for name in OBJECT_ERRORS)
+
+
+def _object_error(error: Exception) -> RunKeywordError:
+    """The error of the result of an object request that ``error`` failed.
+
+    An exception of a subclass of one of ``OBJECT_ERRORS`` goes by that built-in type, with its own name in front of
+    its text, so that the client raises the type that Python relies on.
+    """
+    cls = type(error)
+    kept = next((base for base in cls.__mro__ if base in _KEPT_ERRORS), None)
+    if kept is None or kept is cls:
+        name, message = cls.__name__, str(error)
+    else:
+        name, message = kept.__name__, f"{cls.__name__}: {error}"
+    return RunKeywordError(message=message, type=name, traceback=ErrorDetails(error).traceback)
+
+
+def _robot_object_request(
+    references: SessionReferences,
+    ref: str,
+    action: ObjectAction,
+    args: list[AnyType],
+    kwargs: dict[str, AnyType],
+    value_format: ValueFormat,
+    server_reads_pickles: bool,
+) -> AnyType:
+    """Apply ``action`` to the object that the session keeps for ``ref``, and encode what it gives.
+
+    An exception of the object is the error of the result, as for a failed keyword.
+    """
+    try:
+        target = references.resolve({REF_KEY: ref}, {})
+    except UnknownReferenceError:
+        raise JsonRpcResponseError(
+            JsonRpcErrorCode.INVALID_PARAMS, f"Reference '{ref}' refers to no object that this session holds."
+        ) from None
+    decoded_args = [
+        _decode_argument(data, str(index), NOT_DECLARED, value_format, server_reads_pickles, robot_converts=False)
+        for index, data in enumerate(args, start=1)
+    ]
+    decoded_kwargs = {
+        key: _decode_argument(data, key, NOT_DECLARED, value_format, server_reads_pickles, robot_converts=False)
+        for key, data in kwargs.items()
+    }
+    try:
+        value = action(target, decoded_args, decoded_kwargs)
+    except Exception as error:
+        # Also a StopIteration, the end of an iterator, which no future may carry.
+        raise KeywordFailedError(_object_error(error)) from None
+    return value_format.encode(value)
 
 
 def _robot_finalize_library(library_token: str) -> None:
@@ -589,6 +672,28 @@ class RobotRemoteContext:
 
         future = self._submit(
             lambda: _robot_run_keyword(library_token, name, args, kwargs, value_format, server_reads_pickles),
+            subscriber,
+        )
+
+        return await asyncio.wrap_future(future)
+
+    async def object_request(
+        self,
+        references: SessionReferences,
+        ref: str,
+        action: ObjectAction,
+        args: list[AnyType],
+        kwargs: dict[str, AnyType],
+        subscriber: LogMessageSubscriber | None = None,
+        value_format: ValueFormat = DEFAULT_VALUE_FORMAT,
+        server_reads_pickles: bool = True,
+    ) -> AnyType:
+        """Run an object request in the runner thread, after the commands that were submitted before it."""
+        if threading.current_thread() == self._runner_thread:
+            raise RuntimeError("object_request cannot be called from the runner thread.")
+
+        future = self._submit(
+            lambda: _robot_object_request(references, ref, action, args, kwargs, value_format, server_reads_pickles),
             subscriber,
         )
 

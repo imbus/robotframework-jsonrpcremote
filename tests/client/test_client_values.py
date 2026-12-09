@@ -1,6 +1,8 @@
 """The client's side of the value format: the agreement on pickles, and how arguments and return values travel."""
 
 import asyncio
+import collections.abc
+import concurrent.futures
 import copy
 import dataclasses
 import gc
@@ -16,15 +18,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_server import NEVER_ANSWER, FakeServer, wait_until
+from fake_server import NEVER_ANSWER, Delayed, FakeServer, LogFirst, wait_until
+from robot.errors import RemoteError
 from robot.utils import DotDict
 from value_types import Color, Point, Widget
 
 from JsonRpcRemote import JsonRpcRemote, RemoteObject, _RemoteObjects
 from robot_jsonrpcremote_protocol import (
+    CALL_METHOD_REQUEST,
     FINALIZE_LIBRARY_REQUEST,
+    GET_ATTRIBUTE_REQUEST,
     IMPORT_LIBRARY_REQUEST,
     INITIALIZE_REQUEST,
+    OPERATION_REQUEST,
     PICKLED_KEY,
     REF_KEY,
     RELEASE_REFERENCES_NOTIFICATION,
@@ -35,6 +41,7 @@ from robot_jsonrpcremote_protocol import (
     ImportLibraryResult,
     KeywordDefinition,
     LibraryDefinition,
+    RunKeywordError,
     RunKeywordResult,
 )
 
@@ -313,9 +320,23 @@ def test_star_args_and_star_star_kwargs_travel_by_their_declared_types(server: F
 # --- remote objects -------------------------------------------------------------------------------------------------
 
 
-def _reference(text: str, shown: str = "<Cart with 2 items>", type_name: str = "value_types.Cart") -> dict[str, Any]:
-    """A reference as the server sends it."""
-    return {REF_KEY: text, "type": type_name, "repr": shown}
+def _reference(
+    text: str,
+    shown: str = "<Cart with 2 items>",
+    type_name: str = "value_types.Cart",
+    hashed: int | None = None,
+    operations: list[str] | None = None,
+    methods: list[str] | None = None,
+) -> dict[str, Any]:
+    """A reference as the server sends it; without ``hash``, ``operations`` and ``methods`` if none are given."""
+    reference: dict[str, Any] = {REF_KEY: text, "type": type_name, "repr": shown}
+    if hashed is not None:
+        reference["hash"] = hashed
+    if operations is not None:
+        reference["operations"] = operations
+    if methods is not None:
+        reference["methods"] = methods
+    return reference
 
 
 def _returns(server: FakeServer, *results: Any) -> None:
@@ -415,14 +436,6 @@ def test_the_same_reference_gives_the_same_remote_object(server: FakeServer, con
 
     assert first is second
     assert first == second
-    assert hash(first) == hash(second)
-
-
-def test_different_references_are_not_equal(server: FakeServer, connect: Any) -> None:
-    remote = connect()
-    _returns(server, _reference("X"), _reference("Y"))
-
-    assert _call(remote, "x") != _call(remote, "x")
 
 
 def test_a_copy_of_a_remote_object_is_the_object_itself(server: FakeServer, connect: Any) -> None:
@@ -432,22 +445,6 @@ def test_a_copy_of_a_remote_object_is_the_object_itself(server: FakeServer, conn
 
     assert copy.copy(holder)["cart"] is holder["cart"]
     assert copy.deepcopy(holder)["cart"] is holder["cart"]
-
-
-def test_reading_an_attribute_of_a_remote_object_names_the_class_and_the_server(
-    server: FakeServer, connect: Any
-) -> None:
-    remote = connect()
-    _returns(server, _reference("X", type_name="shop.Cart"))
-    cart = _call(remote, "x")
-
-    with pytest.raises(AttributeError) as error:
-        _ = cart.items
-
-    assert str(error.value) == (
-        "A remote object of 'shop.Cart' has no attribute 'items' here: the object stays on the server, "
-        "where only the keywords of its library use it."
-    )
 
 
 def test_pickling_a_remote_object_outside_its_session_fails(server: FakeServer, connect: Any) -> None:
@@ -726,3 +723,491 @@ def test_outside_a_run_the_types_are_those_of_the_server(server: FakeServer, con
     types = connect().get_keyword_types("Echo")
 
     assert types == {"name": str, "cart": str | Point, "missing": "str | notinstalled.Cart"}
+
+
+# --- attributes and methods of remote objects -----------------------------------------------------------------------
+
+
+def _answers(server: FakeServer, method: str, *values: Any) -> None:
+    """Let the next requests ``method`` answer with these values; an exception becomes the error of the result."""
+    results = [
+        RunKeywordResult(error=RunKeywordError(message=str(value), type=type(value).__name__))
+        if isinstance(value, BaseException)
+        else RunKeywordResult(result=value)
+        for value in values
+    ]
+    server.script(method, *results)
+
+
+def _object_requests(server: FakeServer) -> list[tuple[str, Any]]:
+    """The object requests, with their params, in the order in which they arrived."""
+    return [
+        (method, params)
+        for method, params in zip(server.requests, server.params)
+        if method in (GET_ATTRIBUTE_REQUEST, CALL_METHOD_REQUEST, OPERATION_REQUEST)
+    ]
+
+
+def _remote(server: FakeServer, connect: Any, **reference: Any) -> Any:
+    """A remote object of a new session for the reference ``X`` with the fields ``reference``."""
+    remote = connect()
+    _returns(server, _reference("X", **reference))
+    return _call(remote, "x")
+
+
+def test_reading_an_attribute_asks_the_server_each_time(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect)
+    _answers(server, GET_ATTRIBUTE_REQUEST, "apple", "pear")
+
+    first = cart.name
+    second = cart.name
+
+    assert (first, second) == ("apple", "pear")
+    assert _object_requests(server) == [(GET_ATTRIBUTE_REQUEST, {"ref": "X", "name": "name"})] * 2
+
+
+def test_an_attribute_that_holds_an_object_gives_a_remote_object(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect)
+    _answers(server, GET_ATTRIBUTE_REQUEST, _reference("Y", "<Owner>", "shop.Owner"))
+
+    owner = cart.owner
+
+    assert isinstance(owner, RemoteObject)
+    assert repr(owner) == "<Owner>"
+
+
+def test_getting_a_method_sends_no_request_and_calling_it_sends_one(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect, methods=["add_item"])
+    _answers(server, CALL_METHOD_REQUEST, 3)
+
+    add_item = cart.add_item
+    requests_before_the_call = _object_requests(server)
+    count = add_item("apple", quantity=2)
+
+    assert requests_before_the_call == []
+    assert count == 3
+    assert _object_requests(server) == [
+        (CALL_METHOD_REQUEST, {"ref": "X", "name": "add_item", "args": ["apple"], "kwargs": {"quantity": 2}})
+    ]
+
+
+def test_a_remote_object_as_the_argument_of_a_method_travels_as_its_reference(server: FakeServer, connect: Any) -> None:
+    remote = connect()
+    _returns(server, _reference("X", methods=["merge"]), _reference("Y"))
+    cart, other = _call(remote, "x"), _call(remote, "y")
+
+    cart.merge(other)
+
+    [(_, params)] = _object_requests(server)
+    assert params["args"] == [{REF_KEY: "Y"}]
+
+
+def test_a_private_name_fails_without_a_request(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect, type_name="shop.Cart", methods=["_check"])
+
+    with pytest.raises(AttributeError) as error:
+        _ = cart._check
+
+    assert str(error.value) == (
+        "A remote object of 'shop.Cart' has no attribute '_check' here: names that start with '_' stay on the server."
+    )
+    assert not hasattr(cart, "__len__")
+    assert _object_requests(server) == []
+
+
+def test_hasattr_of_a_missing_name_is_false(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect)
+    _answers(server, GET_ATTRIBUTE_REQUEST, AttributeError("'Cart' object has no attribute 'missing'"))
+
+    assert not hasattr(cart, "missing")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [AttributeError("gone"), IndexError("out of range"), KeyError("key"), TypeError("wrong type")],
+    ids=["AttributeError", "IndexError", "KeyError", "TypeError"],
+)
+def test_kept_errors_keep_their_types(server: FakeServer, connect: Any, error: Exception) -> None:
+    cart = _remote(server, connect)
+    _answers(server, GET_ATTRIBUTE_REQUEST, error)
+
+    with pytest.raises(type(error)) as raised:
+        _ = cart.name
+
+    assert type(raised.value) is type(error)
+    assert raised.value.args == (str(error),)
+
+
+def test_the_traceback_of_the_server_is_a_note_of_a_kept_error(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect)
+    error = RunKeywordError(message="gone", type="AttributeError", traceback="Traceback (most recent call last): ...")
+    server.script(GET_ATTRIBUTE_REQUEST, RunKeywordResult(error=error))
+
+    with pytest.raises(AttributeError) as raised:
+        _ = cart.name
+
+    assert raised.value.__notes__ == ["[remote] Traceback (most recent call last): ..."]
+
+
+def test_iteration_by_index_ends_at_index_error(server: FakeServer, connect: Any) -> None:
+    shelf = _remote(server, connect, operations=["getitem", "len"])
+    _answers(server, OPERATION_REQUEST, "apple", "pear", IndexError("list index out of range"))
+
+    items = [item for item in shelf]
+
+    assert items == ["apple", "pear"]
+    assert _operations(server) == [("X", "getitem", [0]), ("X", "getitem", [1]), ("X", "getitem", [2])]
+
+
+def test_another_exception_names_its_type_and_message(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect, methods=["add_item"])
+    _answers(server, CALL_METHOD_REQUEST, ValueError("bad item"))
+
+    with pytest.raises(RemoteError) as raised:
+        cart.add_item("bad item")
+
+    assert str(raised.value) == "ValueError: bad item"
+
+
+def test_a_request_of_an_ended_session_raises_type_error_without_a_request(server: FakeServer, connect: Any) -> None:
+    remote = connect()
+    _returns(server, _reference("X", type_name="shop.Cart", methods=["add_item"]))
+    cart = _call(remote, "x")
+    remote._stop_session()
+
+    with pytest.raises(TypeError) as raised:
+        _ = cart.name
+    with pytest.raises(TypeError, match="belongs to a session that has ended"):
+        _ = cart.add_item
+
+    assert str(raised.value) == "A remote object of 'shop.Cart' belongs to a session that has ended."
+    assert _object_requests(server) == []
+
+
+def test_a_method_of_a_remote_object_does_not_travel(server: FakeServer, connect: Any) -> None:
+    remote = connect()
+    _returns(server, _reference("X", type_name="shop.Cart", methods=["add_item"]))
+    cart = _call(remote, "x")
+
+    with pytest.raises(TypeError) as raised:
+        _call(remote, cart.add_item)
+
+    assert str(raised.value) == (
+        "The method 'add_item' of a remote object of 'shop.Cart' does not travel: call it, or pass the remote object."
+    )
+    assert len(_params_of(server, RUN_KEYWORD_REQUEST)) == 1
+
+
+def test_calling_a_remote_object_takes_named_arguments(server: FakeServer, connect: Any) -> None:
+    greeter = _remote(server, connect, operations=["call"])
+    _answers(server, OPERATION_REQUEST, "Hi, Ada")
+
+    greeting = greeter("Ada", greeting="Hi")
+
+    assert greeting == "Hi, Ada"
+    [(_, params)] = _object_requests(server)
+    assert params == {"ref": "X", "operation": "call", "args": ["Ada"], "kwargs": {"greeting": "Hi"}}
+
+
+def test_a_slice_travels_without_pickles(server: FakeServer, connect: Any) -> None:
+    remote = connect(rpc_pickles=False)
+    _returns(server, _reference("X", operations=["getitem"]))
+    cart = _call(remote, "x")
+    _answers(server, OPERATION_REQUEST, ["pear"])
+
+    items = cart[1:]
+
+    assert items == ["pear"]
+    assert _operations(server) == [("X", "getitem", [{TYPE_KEY: "slice", "value": [1, None, None]}])]
+
+
+def test_a_request_on_the_loop_thread_raises_runtime_error(server: FakeServer, connect: Any) -> None:
+    remote = connect()
+    _returns(server, _reference("X", type_name="shop.Cart"))
+    cart = _call(remote, "x")
+
+    async def read() -> Any:
+        return cart.name
+
+    with pytest.raises(RuntimeError) as raised:
+        _session_of(remote).submit(read()).result(5)
+
+    assert str(raised.value) == "A remote object of 'shop.Cart' cannot ask the server on the event loop of its session."
+    assert _object_requests(server) == []
+
+
+def test_pending_releases_go_ahead_of_an_object_request(
+    server: FakeServer, connect: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remote = connect()
+    _returns(server, _reference("X"), _reference("Y"))
+    held = [_call(remote, "x")]
+    cart = _call(remote, "y")
+    gc.collect()
+    monkeypatch.setattr(_RemoteObjects, "_start_flush", lambda self: None)
+
+    held.clear()
+    gc.collect()
+    _ = cart.name
+
+    order = [method for method in server.requests if method in (RELEASE_REFERENCES_NOTIFICATION, GET_ATTRIBUTE_REQUEST)]
+    assert order == [RELEASE_REFERENCES_NOTIFICATION, GET_ATTRIBUTE_REQUEST]
+
+
+def test_a_method_call_is_logged_without_its_arguments(
+    server: FakeServer, connect: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cart = _remote(server, connect, type_name="shop.Cart", methods=["log_in"])
+    logged: list[str] = []
+    monkeypatch.setattr("JsonRpcRemote.logger.debug", logged.append)
+
+    cart.log_in("secret password")
+
+    assert logged == ["Calling the method 'log_in' of a remote object of 'shop.Cart'."]
+
+
+# --- operations of remote objects -----------------------------------------------------------------------------------
+
+
+def _operations(server: FakeServer) -> list[tuple[str, str, list[Any]]]:
+    """The operations that the client asked for: the reference, the operation and the other operands."""
+    return [
+        (params["ref"], params["operation"], params.get("args", []))
+        for method, params in _object_requests(server)
+        if method == OPERATION_REQUEST
+    ]
+
+
+def test_equality_asks_the_server_except_for_the_same_reference(server: FakeServer, connect: Any) -> None:
+    remote = connect()
+    _returns(server, _reference("X"), _reference("Y"))
+    first, second = _call(remote, "x"), _call(remote, "y")
+    _answers(server, OPERATION_REQUEST, True, False, True)
+
+    same = first == first
+    not_same = first != first
+    equal = first == second
+    equal_to_text = first == "OK"
+    unequal = first != second
+
+    assert (same, not_same) == (True, False)
+    assert (equal, equal_to_text, unequal) == (True, False, True)
+    assert _operations(server) == [("X", "eq", [{REF_KEY: "Y"}]), ("X", "eq", ["OK"]), ("X", "ne", [{REF_KEY: "Y"}])]
+
+
+def test_a_remote_object_of_another_session_is_not_equal_without_a_request(server: FakeServer, connect: Any) -> None:
+    first, second = connect(), connect()
+    _returns(server, _reference("X"), _reference("X"))
+    mine, theirs = _call(first, "x"), _call(second, "x")
+
+    assert not mine == theirs
+    assert mine != theirs
+    assert _operations(server) == []
+
+
+@pytest.mark.parametrize("pickles", [True, False], ids=["pickles", "no pickles"])
+def test_comparing_with_a_value_that_cannot_travel_is_by_identity(
+    server: FakeServer, connect: Any, pickles: bool
+) -> None:
+    remote = connect(rpc_pickles=pickles)
+    _returns(server, _reference("X"))
+    cart = _call(remote, "x")
+    # Neither JSON nor typed JSON, and pickle cannot copy a lambda.
+    other = lambda: None  # noqa: E731
+
+    assert not cart == other
+    assert cart != other
+    assert cart in [other, cart]
+    assert _operations(server) == []
+
+
+def test_two_references_that_the_server_finds_equal_have_the_same_hash(server: FakeServer, connect: Any) -> None:
+    remote = connect()
+    _returns(server, _reference("X", hashed=7), _reference("Y", hashed=7))
+    first, second = _call(remote, "x"), _call(remote, "y")
+    # Once for `==`, once for the set, which compares objects with equal hashes.
+    _answers(server, OPERATION_REQUEST, True, True)
+
+    assert hash(first) == hash(second) == 7
+    assert first == second
+    assert len({first, second}) == 1
+
+
+def test_a_remote_object_without_a_hash_is_unhashable(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect, type_name="shop.Cart")
+
+    with pytest.raises(TypeError, match=r"^A remote object of 'shop\.Cart' is unhashable"):
+        hash(cart)
+
+
+def test_bool_asks_the_server(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect)
+    _answers(server, OPERATION_REQUEST, False, True)
+
+    assert not cart
+    assert cart
+    assert _operations(server) == [("X", "bool", []), ("X", "bool", [])]
+
+
+def test_a_remote_object_without_operations_is_not_iterable_or_sized(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect, operations=[])
+
+    # Type checkers see these failures, too, once they know that it is a RemoteObject.
+    with pytest.raises(TypeError):
+        len(cart)
+    with pytest.raises(TypeError):
+        iter(cart)
+    assert not isinstance(cart, (collections.abc.Iterable, collections.abc.Sized))
+    assert not callable(cart)
+    assert type(cart) is RemoteObject
+    assert _operations(server) == []
+
+
+def test_len_in_getitem_and_calling_ask_the_server(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect, operations=["call", "contains", "getitem", "len"])
+    _answers(server, OPERATION_REQUEST, 2, True, "apple", "called")
+
+    assert len(cart) == 2
+    assert "apple" in cart
+    assert cart[0] == "apple"
+    assert cart("now") == "called"
+    assert _operations(server) == [
+        ("X", "len", []),
+        ("X", "contains", ["apple"]),
+        ("X", "getitem", [0]),
+        ("X", "call", ["now"]),
+    ]
+
+
+def test_iterating_a_remote_iterable_gives_remote_objects_one_request_each(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect, operations=["iter", "len"])
+    iterator = _reference("I", "<iterator>", "builtins.generator", operations=["iter", "next"])
+    _answers(server, OPERATION_REQUEST, iterator, _reference("A", "<A>"), _reference("B", "<B>"), StopIteration())
+
+    items = [item for item in cart]
+
+    assert [repr(item) for item in items] == ["<A>", "<B>"]
+    assert all(isinstance(item, RemoteObject) for item in items)
+    assert _operations(server) == [("X", "iter", []), ("I", "next", []), ("I", "next", []), ("I", "next", [])]
+
+
+def test_taking_one_item_asks_for_one(server: FakeServer, connect: Any) -> None:
+    cart = _remote(server, connect, operations=["iter"])
+    iterator = _reference("I", "<iterator>", "builtins.generator", operations=["iter", "next"])
+    _answers(server, OPERATION_REQUEST, iterator, "apple", "pear", StopIteration())
+
+    first = next(iter(cart))
+
+    assert first == "apple"
+    assert _operations(server) == [("X", "iter", []), ("I", "next", [])]
+
+
+def test_iter_of_a_remote_iterator_is_the_iterator_itself(server: FakeServer, connect: Any) -> None:
+    numbers = _remote(server, connect, operations=["iter", "next"])
+
+    assert iter(numbers) is numbers
+    assert isinstance(numbers, collections.abc.Iterator)
+    assert _operations(server) == []
+
+
+def test_the_end_of_a_remote_iterator_raises_stop_iteration(server: FakeServer, connect: Any) -> None:
+    numbers = _remote(server, connect, operations=["iter", "next"])
+    _answers(server, OPERATION_REQUEST, 1, StopIteration(), StopIteration())
+
+    assert next(numbers) == 1
+    with pytest.raises(StopIteration):
+        next(numbers)
+    assert next(numbers, "end") == "end"
+
+
+# --- references of results that the client does not decode ----------------------------------------------------------
+
+
+def test_the_references_of_a_return_value_that_fails_to_decode_are_released(server: FakeServer, connect: Any) -> None:
+    remote = connect(rpc_pickles=False)
+    # The class of the first item is not installed on the client, so decoding never reaches the reference.
+    _returns(server, [{TYPE_KEY: "notinstalled.Point", "x": 1}, _reference("Y")])
+
+    with pytest.raises(ValueError, match=r"cannot be converted to notinstalled\.Point"):
+        _call(remote, "x")
+
+    wait_until(lambda: _released_counts(server) == {"Y": 1})
+
+
+def test_the_references_of_a_cancelled_keyword_call_are_released(server: FakeServer, connect: Any) -> None:
+    remote = connect()
+    server.script(RUN_KEYWORD_REQUEST, Delayed(0.5, RunKeywordResult(result=_reference("Y"))))
+
+    async def call_with_a_timeout() -> None:
+        await asyncio.wait_for(remote.run_keyword("Echo", ["x"], {}), 0.1)
+
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(call_with_a_timeout())
+
+    # When the result arrives, the client releases the reference in it, which the server counted.
+    wait_until(lambda: _released_counts(server) == {"Y": 1})
+
+
+@pytest.mark.parametrize("arrived", [False, True], ids=["while waiting", "after the result arrived"])
+def test_the_references_of_an_interrupted_object_request_are_released(
+    server: FakeServer, connect: Any, monkeypatch: pytest.MonkeyPatch, arrived: bool
+) -> None:
+    remote = connect()
+    _returns(server, _reference("X"))
+    cart = _call(remote, "x")
+    server.script(GET_ATTRIBUTE_REQUEST, Delayed(0.5, RunKeywordResult(result=_reference("Y"))))
+    session = _session_of(remote)
+    submit = session.submit
+
+    class Interrupted(concurrent.futures.Future[Any]):
+        """A call whose wait is interrupted at once, as by a timeout of Robot Framework."""
+
+        def __init__(self, call: concurrent.futures.Future[Any]) -> None:
+            super().__init__()
+            self.call = call
+            self.interrupted = False
+
+        def result(self, timeout: float | None = None) -> Any:
+            if self.interrupted:
+                return self.call.result(timeout)
+            self.interrupted = True
+            if arrived:
+                # As a timeout on Windows, which comes only when the wait ends.
+                self.call.result(5)
+            raise KeyboardInterrupt
+
+        def cancel(self) -> bool:
+            return self.call.cancel()
+
+        def cancelled(self) -> bool:
+            return self.call.cancelled()
+
+        def exception(self, timeout: float | None = None) -> BaseException | None:
+            return self.call.exception(timeout)
+
+    monkeypatch.setattr(session, "submit", lambda coro: Interrupted(submit(coro)))
+
+    with pytest.raises(KeyboardInterrupt):
+        _ = cart.name
+
+    wait_until(lambda: _released_counts(server) == {"Y": 1})
+
+
+def test_server_messages_wait_when_a_remote_object_is_used_in_another_thread(
+    server: FakeServer, connect: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cart = _remote(server, connect)
+    server.script(GET_ATTRIBUTE_REQUEST, LogFirst(("from the server",), RunKeywordResult(result="apple")))
+    written: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "JsonRpcRemote._write_log", lambda message, *rest: written.append((message, threading.current_thread().name))
+    )
+
+    worker = threading.Thread(target=lambda: cart.name, name="worker")
+    worker.start()
+    worker.join(5)
+    written_in_the_worker = list(written)
+    _ = cart.name
+
+    assert written_in_the_worker == []
+    assert written == [("from the server", threading.current_thread().name)]

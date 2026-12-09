@@ -43,13 +43,15 @@ class ServerControl:
         variablefile: str = "",
         pipe: str = "",
         pickles: bool = True,
+        object_access: bool = True,
     ) -> None:
         """Start the real server as a subprocess and wait until it accepts connections.
 
         ``libraries`` and ``variables`` (``name:value``) are whitespace-separated lists.
         With ``wait`` false, it returns at once, so that calls can be made while the server starts.
         With ``pipe``, the server listens on the pipe of that name, with ``--pipe-server``, instead of a port.
-        With ``pickles`` false, the server is started with ``--no-pickles``. ``pythonpath`` may hold several folders,
+        With ``pickles`` false, the server is started with ``--no-pickles``, and with ``object_access`` false, with
+        ``--no-object-access``. ``pythonpath`` may hold several folders,
         separated as in ``PYTHONPATH``.
         """
         if self._process is not None:
@@ -61,6 +63,8 @@ class ServerControl:
             command += ["--send-tracebacks"]
         if not pickles:
             command += ["--no-pickles"]
+        if not object_access:
+            command += ["--no-object-access"]
         # Several folders are separated as in PYTHONPATH.
         for folder in pythonpath.split(os.pathsep) if pythonpath else ():
             command += ["--pythonpath", folder]

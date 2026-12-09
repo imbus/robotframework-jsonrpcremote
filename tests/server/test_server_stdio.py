@@ -240,7 +240,12 @@ async def test_run_server_async_dispatches_stdio(monkeypatch: pytest.MonkeyPatch
     called: dict[str, Any] = {}
 
     async def fake_run_stdio_server(
-        remote_context: Any, verbose: bool, libraries: Any, send_tracebacks: bool, pickles: bool = True
+        remote_context: Any,
+        verbose: bool,
+        libraries: Any,
+        send_tracebacks: bool,
+        pickles: bool = True,
+        object_access: bool = True,
     ) -> None:
         called["args"] = (remote_context, verbose, libraries, send_tracebacks)
 

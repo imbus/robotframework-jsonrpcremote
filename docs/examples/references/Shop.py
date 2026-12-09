@@ -1,4 +1,5 @@
 import threading
+from collections.abc import Iterator
 
 
 class Cart:
@@ -11,6 +12,18 @@ class Cart:
 
     def __repr__(self) -> str:
         return f"<Cart of {self.owner} with {len(self.items)} items>"
+
+    def add(self, item: str) -> int:
+        """Adds ``item``; the number of items then."""
+        with self._lock:
+            self.items.append(item)
+            return len(self.items)
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(list(self.items))
 
 
 class Shop:

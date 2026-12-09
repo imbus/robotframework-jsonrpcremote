@@ -4,17 +4,24 @@ from typing import Any
 import pytest
 from connected_peers import connected_peers
 
+from jsonrpcpeer import JsonRpcErrorCode, JsonRpcResponseError
 from jsonrpcpeer.json_helpers import as_json, from_dict, from_json
 from robot_jsonrpcremote_protocol import (
+    CALL_METHOD_REQUEST,
+    GET_ATTRIBUTE_REQUEST,
+    OPERATION_REQUEST,
+    OPERATIONS,
     RELEASE_REFERENCES_NOTIFICATION,
     SET_LOG_LEVEL_NOTIFICATION,
     AnyType,
     ArgumentKind,
+    CallMethodParams,
     ClientEndpoint,
     ClientInfo,
     ExitParams,
     FinalizeLibraryParams,
     FinalizeLibraryResult,
+    GetAttributeParams,
     ImportLibraryParams,
     ImportLibraryResult,
     InitializedParams,
@@ -22,6 +29,7 @@ from robot_jsonrpcremote_protocol import (
     InitializeResult,
     LibraryDefinition,
     LogParams,
+    OperationParams,
     ReleasedReference,
     ReleaseReferencesParams,
     RobotJsonRpcErrorCode,
@@ -238,6 +246,108 @@ def test_release_references_params_read_and_write_as_json() -> None:
     assert from_dict({"references": [{"ref": "X", "count": 1}]}, ReleaseReferencesParams) == ReleaseReferencesParams(
         references=[ReleasedReference(ref="X", count=1)]
     )
+
+
+OBJECT_REQUESTS = pytest.mark.parametrize(
+    ("method", "params", "sent", "wire_name"),
+    [
+        (
+            "get_attribute",
+            GetAttributeParams(ref="R", name="name"),
+            {"ref": "R", "name": "name"},
+            "robot/get_attribute",
+        ),
+        (
+            "call_method",
+            CallMethodParams(ref="R", name="add_item", args=["apple"], kwargs={"count": 2}),
+            {"ref": "R", "name": "add_item", "args": ["apple"], "kwargs": {"count": 2}},
+            "robot/call_method",
+        ),
+        (
+            "operation",
+            OperationParams(ref="R", operation="eq", args=["OK"]),
+            {"ref": "R", "operation": "eq", "args": ["OK"]},
+            "robot/operation",
+        ),
+    ],
+    ids=["get_attribute", "call_method", "operation"],
+)
+
+
+@OBJECT_REQUESTS
+async def test_object_requests_are_requests_of_the_server(method: str, params: Any, sent: Any, wire_name: str) -> None:
+    seen: list[Any] = []
+
+    async def handler(raw: Any) -> Any:
+        seen.append(raw)
+        return {"error": {"message": "no such attribute", "type": "AttributeError"}}
+
+    async with connected_peers() as peers:
+        peers.right.register_request_handler(wire_name, handler)
+        result = await asyncio.wait_for(getattr(peers.left.remote(ServerEndpoint), method)(params), 2)
+
+    assert (GET_ATTRIBUTE_REQUEST, CALL_METHOD_REQUEST, OPERATION_REQUEST) == (
+        "robot/get_attribute",
+        "robot/call_method",
+        "robot/operation",
+    )
+    assert seen == [sent]
+    # Answered with the result of a keyword call.
+    assert isinstance(result, RunKeywordResult)
+    assert result.error is not None
+    assert (result.error.type, result.error.message) == ("AttributeError", "no such attribute")
+
+
+def test_object_request_params_read_and_write_as_json() -> None:
+    assert from_json(as_json(GetAttributeParams(ref="R", name="name")), dict) == {"ref": "R", "name": "name"}
+    assert from_dict({"ref": "R", "name": "merge", "args": [{"__ref__": "S"}]}, CallMethodParams) == CallMethodParams(
+        ref="R", name="merge", args=[{"__ref__": "S"}]
+    )
+    assert from_dict({"ref": "R", "operation": "next"}, OperationParams) == OperationParams(ref="R", operation="next")
+    assert OPERATIONS == (
+        "eq", "ne", "lt", "le", "gt", "ge", "bool", "len", "contains", "getitem", "iter", "next", "call"
+    )  # fmt: skip
+
+
+class _KeywordsOnly(ServerEndpoint):
+    """A server that implements only what every server needs, as the example server does."""
+
+    async def initialize(self, params: InitializeParams) -> InitializeResult:
+        return InitializeResult()
+
+    async def initialized(self, params: InitializedParams) -> None:
+        pass
+
+    async def set_log_level(self, params: SetLogLevelParams) -> None:
+        pass
+
+    async def import_library(self, params: ImportLibraryParams) -> ImportLibraryResult:
+        raise NotImplementedError
+
+    async def run_keyword(self, params: RunKeywordParams) -> RunKeywordResult:
+        raise NotImplementedError
+
+    async def finalize_library(self, params: FinalizeLibraryParams) -> FinalizeLibraryResult:
+        return FinalizeLibraryResult()
+
+    async def shutdown(self, params: ShutdownParams) -> ShutdownResult:
+        return ShutdownResult()
+
+    async def exit(self, params: ExitParams) -> None:
+        pass
+
+
+@OBJECT_REQUESTS
+async def test_a_server_that_leaves_out_object_requests_refuses_them(
+    method: str, params: Any, sent: Any, wire_name: str
+) -> None:
+    async with connected_peers() as peers:
+        peers.right.attach_endpoint(_KeywordsOnly())
+        with pytest.raises(JsonRpcResponseError) as raised:
+            await asyncio.wait_for(getattr(peers.left.remote(ServerEndpoint), method)(params), 2)
+
+    assert raised.value.code == JsonRpcErrorCode.METHOD_NOT_FOUND
+    assert raised.value.message == f"This server does not answer `{wire_name}`."
 
 
 async def test_log_of_the_client_definition() -> None:

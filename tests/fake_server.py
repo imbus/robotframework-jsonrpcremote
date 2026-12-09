@@ -21,12 +21,15 @@ from typing import Any
 
 from jsonrpcpeer import JsonRpcPeer, start_pipe_server
 from robot_jsonrpcremote_protocol import (
+    CALL_METHOD_REQUEST,
     EXIT_NOTIFICATION,
     FINALIZE_LIBRARY_REQUEST,
+    GET_ATTRIBUTE_REQUEST,
     IMPORT_LIBRARY_REQUEST,
     INITIALIZE_REQUEST,
     INITIALIZED_NOTIFICATION,
     LOG_NOTIFICATION,
+    OPERATION_REQUEST,
     RELEASE_REFERENCES_NOTIFICATION,
     RUN_KEYWORD_REQUEST,
     SET_LOG_LEVEL_NOTIFICATION,
@@ -67,6 +70,14 @@ class LogFirst:
 
 
 @dataclass
+class Delayed:
+    """A scripted answer that comes ``seconds`` late: ``answer``, or the answer of the default handler."""
+
+    seconds: float
+    answer: Any = _DEFAULT
+
+
+@dataclass
 class RawFirst:
     """A scripted answer that first writes ``data`` to the connection as it is, so it can break the protocol.
 
@@ -81,9 +92,15 @@ _REQUESTS = (
     INITIALIZE_REQUEST,
     IMPORT_LIBRARY_REQUEST,
     RUN_KEYWORD_REQUEST,
+    GET_ATTRIBUTE_REQUEST,
+    CALL_METHOD_REQUEST,
+    OPERATION_REQUEST,
     FINALIZE_LIBRARY_REQUEST,
     SHUTDOWN_REQUEST,
 )
+
+# The object requests, which the fake server answers with no value unless a test scripts their answers.
+_OBJECT_REQUESTS = (GET_ATTRIBUTE_REQUEST, CALL_METHOD_REQUEST, OPERATION_REQUEST)
 
 
 def wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> None:
@@ -261,6 +278,9 @@ class FakeServer:
             self.params.append(params)
             scripted = self._scripts[method]
             answer = scripted.popleft() if scripted else _DEFAULT
+            if isinstance(answer, Delayed):
+                await asyncio.sleep(answer.seconds)
+                answer = answer.answer
             if isinstance(answer, LogFirst):
                 for message in answer.messages:
                     await peer.send_notification(LOG_NOTIFICATION, LogParams(message=message, level=LogLevel.INFO))
@@ -300,6 +320,8 @@ class FakeServer:
         if method == RUN_KEYWORD_REQUEST:
             args = params.get("args") or []
             return RunKeywordResult(result=f"echo: {args[0]}" if args else "echo")
+        if method in _OBJECT_REQUESTS:
+            return RunKeywordResult()
         if method == FINALIZE_LIBRARY_REQUEST:
             return FinalizeLibraryResult()
         return ShutdownResult()

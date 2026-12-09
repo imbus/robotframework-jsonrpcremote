@@ -93,12 +93,14 @@ shows how suites and libraries use them.
   | `Decimal`, `UUID` | a string, such as `"123.45"` |
   | `bytes`, `bytearray` | a Base64 string |
   | `Path` | a string with `/` as the separator |
+  | `slice` | an array of its start, stop and step, such as `[1, null, null]` |
   | a class that defines `__json_form__` and `__from_json_form__` | what `__json_form__` gives, whose parts are values, and which is no object with the key `__type__`, `__ref__` or `__pickled__`; the receiver builds the object with `__from_json_form__`. A form that is `null`, a typed value or a reference travels as `{"__type__", "value"}` also for a declared type, and an object that pickle cannot copy travels in its form also with pickles |
 
 - Where the signature of the keyword declares the type of an argument or of the
   return value, in the library definition, the value travels in its form, also
   when both sides read pickles, and the receiver builds it by the declared
-  type. A value that is not of its declared type travels as if no type were
+  type. A value that is not of its declared type, also one of a subclass of the
+  declared kind, such as a subclass of `float`, travels as if no type were
   declared, and `null` is always `None`.
 - Where the signature declares no type, as with `Any`, without a type hint or
   with a union of several types other than `None`, and no pickles are agreed,
@@ -123,12 +125,19 @@ shows how suites and libraries use them.
   none.
 - An object that cannot travel as a value stays on the server, which sends a
   reference to it instead:
-  `{"__ref__": "<text>", "type": "shop.Cart", "repr": "<Cart with 2 items>"}`.
+  `{"__ref__": "<text>", "type": "shop.Cart", "repr": "<Cart with 2 items>", "hash": 42, "operations": ["iter", "len"], "methods": ["add_item"]}`.
   `__ref__` holds a text that the server issued for the object in this session,
   `type` names its class as the library definition names classes, and `repr`
-  describes it, with the text of its `repr()` where that works. A reference is
-  plain JSON, so it needs no pickles. The client sends it back with `__ref__`
-  alone; the server reads only that key.
+  describes it, with the text of its `repr()` where that works. `hash` is the
+  hash of the object, or `null` if it has none. `operations` names which of
+  `call`, `contains`, `getitem`, `iter`, `len` and `next` the class of the
+  object supports, and `methods` the public methods of the class, those whose
+  names do not start with `_`; properties and the getters of extension types
+  are no methods. The client uses these three for
+  [object access](#object-access); a reference without one of them, or with
+  one of another type, counts as one without a hash, operations or methods. A
+  reference is plain JSON, so it needs no pickles. The client sends it back with
+  `__ref__` alone; the server reads only that key.
 - The reference server sends a reference for these objects:
   - without pickles, every value that is neither plain JSON nor typed JSON;
   - with pickles, an object of no kind with a form that pickle cannot copy:
@@ -176,6 +185,9 @@ shows how suites and libraries use them.
 | `RUN_KEYWORD_REQUEST`        | `robot/run_keyword`      | request      | `RunKeywordParams`      | `RunKeywordResult`      |
 | `SET_LOG_LEVEL_NOTIFICATION` | `robot/set_log_level`    | notification | `SetLogLevelParams`     |                         |
 | `RELEASE_REFERENCES_NOTIFICATION` | `robot/release_references` | notification | `ReleaseReferencesParams` |             |
+| `GET_ATTRIBUTE_REQUEST`      | `robot/get_attribute`    | request      | `GetAttributeParams`    | `RunKeywordResult`      |
+| `CALL_METHOD_REQUEST`        | `robot/call_method`      | request      | `CallMethodParams`      | `RunKeywordResult`      |
+| `OPERATION_REQUEST`          | `robot/operation`        | request      | `OperationParams`       | `RunKeywordResult`      |
 | `LOG_NOTIFICATION`           | `robot/log`              | notification | `LogParams`             |                         |
 | `TRACE_NOTIFICATION`         | `robot/trace`            | notification | `LogParams`             |                         |
 | `FINALIZE_LIBRARY_REQUEST`   | `robot/finalize_library` | request      | `FinalizeLibraryParams` | `FinalizeLibraryResult` |
@@ -202,10 +214,15 @@ on which the client imports one library:
    `robot/set_log_level` first. While the keyword runs, the server sends its log
    messages from that level on as `robot/log`, which the client logs under the
    keyword; then it sends the response.
-5. When the suite no longer reaches the objects that stand for a reference, the
+5. When the suite reads an attribute of an object that stays on the server,
+   calls one of its methods or applies an operation to it, the client sends
+   `robot/get_attribute`, `robot/call_method` or `robot/operation`. The
+   reference server answers them in the thread that runs the keywords, in
+   order with the keyword calls and releases of the session.
+6. When the suite no longer reaches the objects that stand for a reference, the
    client sends `robot/release_references`, and the server drops the object once
    every result that carried it is released.
-6. When the session ends, the client sends `robot/finalize_library` with the
+7. When the session ends, the client sends `robot/finalize_library` with the
    token, then `robot/shutdown`, then `robot/exit` if the server announced
    `support_exit`, and closes the connection. The reference server drops the
    objects that the session still keeps before it finalizes the last library of
@@ -363,10 +380,58 @@ the object until the client has released as many. A reference that it sends
 again while a release is on its way therefore stays valid. The client counts the
 results for each object that stands for a reference, and releases that count
 when Python collects the object: right away, and at the latest before its next
-request of the session. The reference server applies a release after the keyword
+request of the session. A result that it does not decode in full, because a part
+of it fails, or that it no longer waits for, as when a timeout of Robot Framework
+interrupts the use of a remote object, counts once for each reference in it, also inside a pickle, which the
+client then releases without making an object for it. The reference server applies a release after the keyword
 calls that arrived before it, ignores a text that it does not hold, and drops
 whatever is left when the connection ends. A server that sends references must
 accept the notification; one that sends none never gets it.
+
+### Object access
+
+- **`GetAttributeParams`**
+  - `ref`: string: the text of a reference that the server sent.
+  - `name`: string: the name of the attribute.
+- **`CallMethodParams`**
+  - `ref`: string: the text of a reference that the server sent.
+  - `name`: string: the name of the method.
+  - `args`: list (optional): positional arguments.
+  - `kwargs`: object (optional): named arguments.
+- **`OperationParams`**
+  - `ref`: string: the text of a reference that the server sent.
+  - `operation`: string: one of `OPERATIONS`: the comparisons `eq`, `ne`,
+    `lt`, `le`, `gt` and `ge`, `bool`, and `len`, `contains`, `getitem`,
+    `iter`, `next` and `call`, which apply to an object whose reference names
+    them in `operations`.
+  - `args`: list (optional): the other operands, such as the value to compare
+    with, the item to look for, the key, or the arguments of a call.
+  - `kwargs`: object (optional): the named arguments of `call`; another
+    operation takes none.
+
+The arguments are encoded as those of a keyword call without declared types,
+references included. Each request answers with a `RunKeywordResult`, as a
+keyword call does. `result` holds the value of the attribute, what the method
+returned, or the result of the operation, encoded as the return value of a
+keyword without a declared type: an object that cannot travel as a value comes
+as a new reference, and the result counts once for each reference in it, as the
+result of a keyword does. So `iter` gives the iterator as any result travels: a
+generator or another iterator that pickle cannot copy as a reference, whose
+`next` gives exactly one item each, and with pickles, one that pickle copies,
+such as the iterator of a list, as a copy with its items. An exception that
+reading, calling or applying the operation raised is the `error`, with the name
+of its class in `type`, its text in `message` and its traceback in
+`traceback`; the end of an iterator is an `error` with the `type`
+`StopIteration`. An exception of a subclass of one of `OBJECT_ERRORS`, the
+built-in `AttributeError`, `IndexError`, `KeyError`, `StopIteration` and
+`TypeError`, has that built-in type in `type` and its own class in front of its
+text. The client raises these as such, with the traceback of the server as a
+note, so that Python's `hasattr()`, iteration, item access and operators work
+as with a local object, and any other exception as an error whose message names
+its type.
+
+A server that offers no access to its objects answers these requests with the
+code `-32601`.
 
 ### Log messages
 
@@ -414,8 +479,8 @@ message. The reference server answers with these codes:
 | `-32000` | `RobotJsonRpcErrorCode.NOT_INITIALIZED`   | A library import or a keyword call before the handshake is complete. |
 | `-32001` | `RobotJsonRpcErrorCode.KEYWORD_NOT_FOUND` | A keyword that the library does not have. |
 | `-32002` | `RobotJsonRpcErrorCode.SHUTTING_DOWN`     | A library import, a keyword call or the finalizing of a library while the server is stopping, with the message `server is shutting down`. With connect retry, the client tries a library import with this answer again. |
-| `-32602` | `INVALID_PARAMS` of JSON-RPC              | The import of a library that the server does not serve, an import without a name if the server has no default library, params that cannot be converted, and an argument with a reference that the session does not hold, with the message `Argument '<name>' refers to no object that this session holds.` |
-| `-32601` | `METHOD_NOT_FOUND` of JSON-RPC            | A method that the server does not have. |
+| `-32602` | `INVALID_PARAMS` of JSON-RPC              | The import of a library that the server does not serve, an import without a name if the server has no default library, params that cannot be converted, and an argument with a reference that the session does not hold, with the message `Argument '<name>' refers to no object that this session holds.` An object request with a reference that the session does not hold, with a name that starts with `_`, or with an operation that `OPERATIONS` does not list, before the server touches the object, and named arguments of another operation than `call`. |
+| `-32601` | `METHOD_NOT_FOUND` of JSON-RPC            | A method that the server does not have, and the object requests of a server started with `--no-object-access`, with a message that names the option. |
 | `-32600` | `INVALID_REQUEST` of JSON-RPC             | A message that is not a JSON object, an empty batch, a message whose `jsonrpc` is not `2.0`, and a message without a `method` as a string, with `params` that are neither an array nor an object, or with an `id` that is neither a string nor an integer. It carries the `id` of the message if that is a string or an integer, and `null` otherwise. |
 | `-32700` | `PARSE_ERROR` of JSON-RPC                 | A message that is not valid JSON, with an unknown `charset`, or whose content is not valid in its charset. |
 | `-32603` | `INTERNAL_ERROR` of JSON-RPC              | Anything else, such as an unknown library token or a library that fails to import. |

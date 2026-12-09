@@ -1,9 +1,10 @@
 *** Settings ***
 Documentation     Objects that stay on the server: a keyword that returns one gives the suite a remote object,
 ...               which travels back to the keywords of its session as the object itself, and the server keeps
-...               the object as long as the suite can reach a remote object for it. ReferencesLib keeps only
-...               weak references to its carts, so Live Carts tells whether the server still keeps them. Uses
-...               the shared server, except for the tests that start one of their own, on ports 8290 and 8291.
+...               the object as long as the suite can reach a remote object for it. Its attributes, methods and
+...               operations are those of the object on the server. ReferencesLib keeps only weak references to
+...               its carts, so Live Carts tells whether the server still keeps them. Uses the shared server,
+...               except for the tests that start one of their own, on ports 8290, 8291 and 8293.
 ...               Sequences over several tests run in nested suites, each within one test here.
 Library           Collections
 Library           JsonRpcRemote    tcp://127.0.0.1:${PORT}    ReferencesLib    AS    References
@@ -18,6 +19,7 @@ Variables         paths.py
 ${PORT}                   8271
 ${SERVER ONLY PORT}       8290
 ${NO PICKLES PORT}        8291
+${NO OBJECT ACCESS PORT}  8293
 
 
 *** Test Cases ***
@@ -51,12 +53,6 @@ A Copied Dictionary Holds The Same Remote Object
     VAR    &{holder}    cart=${cart}
     ${copy}=    Copy Dictionary    ${holder}    deepcopy=True
     Should Be True    $copy["cart"] is $cart
-
-Reading An Attribute Fails With A Clear Message
-    ${cart}=    References.Open Cart
-    Run Keyword And Expect Error
-    ...    *A remote object of 'references_types.Cart' has no attribute 'items' here: the object stays on the server, where only the keywords of its library use it.
-    ...    Log    ${cart.items}
 
 A List Of Remote Objects Goes Through A FOR Loop
     ${carts}=    References.Open Carts    3
@@ -157,6 +153,149 @@ References Travel From A Server Without Pickles
 A Remote Object Of An Ended Session Fails
     Run Nested Suite    ${NESTED}${/}references${/}ended_session.robot
     ...    ${OUTPUT_DIR}${/}nested-references-ended-session    PORT:${PORT}
+
+Extended Variable Syntax Reads Attributes
+    ${cart}=    References.Open Cart    apple
+    Should Be Equal    ${cart.name}    apple
+
+An Attribute Read Gives The Current Value
+    ${cart}=    References.Open Cart    old
+    Should Be Equal    ${cart.name}    old
+    References.Change Cart Name    ${cart}    new
+    Should Be Equal    ${cart.name}    new
+
+A Method Returns A Value And Changes The Object
+    ${cart}=    References.Open Cart
+    Should Be Equal    ${cart.add_item('apple')}    ${1}
+    ${count}=    References.Count Items    ${cart}
+    Should Be Equal    ${count}    ${1}
+
+A Method Takes A Remote Object
+    ${cart}=    References.Open Cart    first
+    ${other}=    References.Open Cart    second
+    References.Add Item    ${other}    pear
+    ${count}=    Evaluate    $cart.merge($other)
+    Should Be Equal    ${count}    ${1}
+    ${left}=    References.Count Items    ${other}
+    Should Be Equal    ${left}    ${0}
+
+A Remote Object Compares With A Value As On The Server
+    ${label}=    References.Open Label    OK
+    Should Be Equal    ${label}    OK
+    Should Not Be Equal    ${label}    NO
+
+IF Uses The Truth Value Of The Server
+    ${cart}=    References.Open Cart
+    IF    ${cart}    Fail    An empty cart is false.
+    References.Add Item    ${cart}    one
+    IF    not $cart    Fail    A cart with an item is true.
+
+A FOR Loop Over A Remote Iterable
+    ${cart}=    References.Open Cart
+    References.Add Item    ${cart}    apple
+    References.Add Item    ${cart}    pear
+    VAR    @{items}
+    FOR    ${item}    IN    @{cart}
+        Append To List    ${items}    ${item}
+    END
+    Should Be Equal    ${items}    ${{["apple", "pear"]}}
+
+A Remote Iterator Produces One Item Per Request
+    ${numbers}=    References.Numbers    10
+    ${first}=    Evaluate    next($numbers)
+    ${second}=    Evaluate    next($numbers)
+    Should Be Equal    ${{[$first, $second]}}    ${{[1, 2]}}
+    ${produced}=    References.Produced Items
+    Should Be Equal    ${produced}    ${{[1, 2]}}
+
+hasattr Of A Missing Name Is False
+    ${cart}=    References.Open Cart
+    Should Not Be True    hasattr($cart, 'missing')
+    Should Be True    hasattr($cart, 'name')
+
+A Private Name Fails Without A Request
+    ${cart}=    References.Open Cart
+    Run Keyword And Expect Error
+    ...    *AttributeError: A remote object of 'references_types.Cart' has no attribute '_check' here: names that start with '_' stay on the server.
+    ...    Log    ${cart._check('item')}
+
+An Exception Of A Method Names Its Type
+    ${cart}=    References.Open Cart
+    Run Keyword And Expect Error    *ValueError: bad item    Log    ${cart.add_item('bad item')}
+
+Object Access Is Refused With --no-object-access
+    Start Jsonrpc Server    ReferencesLib    port=${NO OBJECT ACCESS PORT}    pythonpath=${LIBRARIES}
+    ...    object_access=${False}
+    Import Library    JsonRpcRemote    tcp://127.0.0.1:${NO OBJECT ACCESS PORT}    ReferencesLib    rpc_scope=TEST
+    ...    AS    WithoutObjectAccess
+    ${cart}=    WithoutObjectAccess.Open Cart    apple
+    Run Keyword And Expect Error    *it was started with --no-object-access.    Log    ${cart.name}
+    WithoutObjectAccess.Add Item    ${cart}    one
+    ${count}=    WithoutObjectAccess.Count Items    ${cart}
+    Should Be Equal    ${count}    ${1}
+    [Teardown]    Stop Jsonrpc Server
+
+A Sequence Without __iter__ Is Used By Index
+    ${shelf}=    References.Open Shelf
+    Should Be True    'pear' in $shelf
+    ${items}=    Evaluate    list($shelf)
+    Should Be Equal    ${items}    ${{["apple", "pear"]}}
+    Run Keyword And Expect Error    *has no item in index 9.    Log    ${shelf}[9]
+    Should Not Be True    hasattr($shelf, 'missing')
+
+A Remote Sequence Is Sliced Without Pickles
+    Import Library    JsonRpcRemote    tcp://127.0.0.1:${PORT}    ReferencesLib    rpc_pickles=False
+    ...    rpc_scope=TEST    AS    SlicingWithoutPickles
+    ${cart}=    SlicingWithoutPickles.Open Cart
+    SlicingWithoutPickles.Add Item    ${cart}    apple
+    SlicingWithoutPickles.Add Item    ${cart}    pear
+    Should Be Equal    ${cart}[1:]    ${{["pear"]}}
+
+A Computed Attribute Is Read As A Value
+    ${cart}=    References.Open Cart
+    References.Add Item    ${cart}    apple
+    Should Be Equal    ${cart.size}    ${1}
+
+A Remote Object Is Not Equal To A Value That Cannot Travel
+    ${cart}=    References.Open Cart
+    Should Not Be Equal    ${cart}    ${{lambda: 0}}
+
+A Method Of A Remote Object Does Not Travel
+    ${cart}=    References.Open Cart
+    Run Keyword And Expect Error
+    ...    TypeError: The method 'add_item' of a remote object of 'references_types.Cart' does not travel: call it, or pass the remote object.
+    ...    References.Take Anything    ${cart.add_item}
+
+A Callable Remote Object Takes Named Arguments
+    ${greeter}=    References.Open Greeter
+    ${greeting}=    Evaluate    $greeter('Ada', greeting='Hi')
+    Should Be Equal    ${greeting}    Hi, Ada
+
+The Traceback Of The Server Is In The Log Of An AttributeError
+    ${cart}=    References.Open Cart
+    ${level}=    Set Log Level    DEBUG
+    Run Keyword And Expect Error    *AttributeError: 'int' object has no attribute 'items'
+    ...    Call Method    ${cart}    merge    ${1}
+    Set Log Level    ${level}
+    ${messages}=    Get Captured Log Messages
+    Should Be True    any("[remote] Traceback" in message for message in $messages)
+
+A Return Value That Fails To Decode Releases Its Objects
+    Start Jsonrpc Server    ServerOnlyLib    port=${SERVER ONLY PORT}    pythonpath=${SERVER_ONLY}
+    Import Library    JsonRpcRemote    tcp://127.0.0.1:${SERVER ONLY PORT}    ServerOnlyLib    rpc_scope=TEST
+    ...    AS    ServerOnlyValues
+    Run Keyword And Expect Error    *No module named 'ServerOnlyTypes'*
+    ...    ServerOnlyValues.Open Cart With A Server Only Value
+    ${live}=    ServerOnlyValues.Live Server Only Carts
+    Should Be Equal    ${live}    ${0}
+    [Teardown]    Stop Jsonrpc Server
+
+A Result That A Timeout Gives Up Releases Its Objects
+    ${output}=    Run Nested Suite    ${NESTED}${/}references${/}timeout.robot
+    ...    ${OUTPUT_DIR}${/}nested-references-timeout    PORT:${PORT}    allow_failures=${True}
+    ${results}=    Get Test Results    ${output}
+    Should Be Equal    ${results}[Give Up A Method Call]    FAIL: Test timeout 300 milliseconds exceeded.
+    Should Start With    ${results}[The Late Result Releases Its Object]    PASS
 
 A Remote Object Of Another Import Fails
     Import Library    JsonRpcRemote    tcp://127.0.0.1:${PORT}    ReferencesLib    rpc_scope=TEST

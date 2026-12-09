@@ -1,18 +1,23 @@
 """The value format of the protocol: plain JSON, pickles by the agreement, typed values and references."""
 
 import collections
+import collections.abc
 import dataclasses
 import datetime
 import decimal
+import functools
+import gc
 import io
 import math
 import os
 import pathlib
 import pickle
 import re
+import sys
 import threading
 import types
 import uuid
+import weakref
 from collections import OrderedDict
 from typing import Annotated, Any, ClassVar, Literal, Optional, Protocol, TypedDict, assert_type
 
@@ -27,6 +32,7 @@ from value_types import (
     HalfForm,
     Holder,
     Holding,
+    Label,
     Labelled,
     LabelledCart,
     Level,
@@ -42,14 +48,19 @@ from value_types import (
     SlottedCart,
     Span,
     Text,
+    Unhashable,
     Vector,
     Widget,
     Wrapping,
+    numbers,
 )
 
 from robot_jsonrpcremote_protocol import (
     PICKLED_KEY,
+    REF_HASH_KEY,
     REF_KEY,
+    REF_METHODS_KEY,
+    REF_OPERATIONS_KEY,
     REF_REPR_KEY,
     REF_TYPE_KEY,
     TYPE_KEY,
@@ -66,6 +77,7 @@ from robot_jsonrpcremote_protocol import (
     type_name,
     unresolved_type,
 )
+from robot_jsonrpcremote_protocol.values import _is_a
 
 WITH_PICKLES = ValueFormat(pickle_protocol=5)
 WITHOUT_PICKLES = ValueFormat()
@@ -253,6 +265,7 @@ BUILT_IN_VALUES = [
     (float("nan"), float, "NaN"),
     (float("inf"), float, "Infinity"),
     (float("-inf"), float, "-Infinity"),
+    (slice(1, None, 2), slice, [1, None, 2]),
 ]
 
 
@@ -397,6 +410,16 @@ def test_a_pickle_of_another_type_fails_the_check() -> None:
         WITH_PICKLES.decode(encoded, list[int])
 
 
+@pytest.mark.parametrize(
+    ("value", "declared"),
+    [((1, 2, 3), collections.abc.Sequence[int]), ((1, 2), collections.abc.Iterable[int]), ([1], list[int])],
+    ids=["Sequence", "Iterable", "list"],
+)
+def test_a_tuple_passes_the_check_of_a_sequence_of_its_items(value: object, declared: Any) -> None:
+    assert _is_a(value, declared)
+    assert not _is_a((1, "x"), collections.abc.Sequence[int])
+
+
 class _HasSize(Protocol):
     """A protocol that is not checkable at run time."""
 
@@ -441,6 +464,25 @@ def test_undeclared_built_in_and_standard_values_name_their_type() -> None:
     }
     assert _same(WITHOUT_PICKLES.decode({TYPE_KEY: "tuple", "value": [1, 2]}), (1, 2))
     assert _same(WITHOUT_PICKLES.decode({TYPE_KEY: "datetime", "value": "2025-12-18T14:30:00+00:00"}), _UTC_TIME)
+
+
+class _Fraction(float):
+    """A subclass of a kind with a form, which only the class could rebuild."""
+
+
+def test_a_declared_subclass_of_a_kind_with_a_form_travels_as_without_its_type() -> None:
+    encoded = WITH_PICKLES.encode(_Fraction(1.5), _Fraction)
+
+    assert set(_object(encoded)) == {PICKLED_KEY}
+    assert _same(WITH_PICKLES.decode(encoded), _Fraction(1.5))
+    assert set(_object(WITH_PICKLES.encode(collections.Counter(a=1), collections.Counter))) == {PICKLED_KEY}
+
+
+def test_a_slice_names_its_type_without_pickles() -> None:
+    assert WITHOUT_PICKLES.encode(slice(1, 3)) == {TYPE_KEY: "slice", "value": [1, 3, None]}
+    assert WITHOUT_PICKLES.decode({TYPE_KEY: "slice", "value": [1, 3, None]}) == slice(1, 3)
+    with pytest.raises(ValueDoesNotFitError, match=r"slice: its form is an array of start, stop and step$"):
+        WITHOUT_PICKLES.decode({TYPE_KEY: "slice", "value": [1, 3]})
 
 
 @pytest.mark.parametrize("declared", [Point | None, Optional[Point]], ids=["|", "Optional"])
@@ -569,10 +611,20 @@ class Remote:
 class ClientSide(References[Remote]):
     """A test double of the client's references: makes a ``Remote`` of each reference, and sends it back as one."""
 
+    def __init__(self) -> None:
+        # Each reference that it resolved, as the value format handed it over.
+        self.resolved: list[ReferenceForm] = []
+        # The texts of each call of ``unread``.
+        self.unread_texts: list[set[str]] = []
+
+    def unread(self, texts: set[str]) -> None:
+        self.unread_texts.append(texts)
+
     def reference_of(self, value: object) -> ReferenceForm | None:
         return {REF_KEY: value.ref} if isinstance(value, Remote) else None
 
     def resolve(self, data: ReferenceForm, carried: dict[str, Remote]) -> Remote:
+        self.resolved.append(data)
         remote = Remote(data[REF_KEY], data.get(REF_TYPE_KEY, ""), data.get(REF_REPR_KEY, ""))
         carried[remote.ref] = remote
         return remote
@@ -607,11 +659,191 @@ def _persistent_ids(encoded: JsonValue) -> list[object]:
 
 @PICKLES
 def test_a_reference_from_the_server_carries_type_and_repr(pickles: bool) -> None:
-    assert _server(pickles).encode(Cart("apple", "pear")) == {
-        REF_KEY: "ref-1",
-        "type": "value_types.Cart",
-        "repr": "<Cart with 2 items>",
-    }
+    cart = Cart("apple", "pear")
+
+    encoded = _object(_server(pickles).encode(cart))
+
+    assert (encoded[REF_KEY], encoded[REF_TYPE_KEY], encoded[REF_REPR_KEY]) == (
+        "ref-1",
+        "value_types.Cart",
+        "<Cart with 2 items>",
+    )
+
+
+def test_a_reference_names_the_operations_and_methods_of_its_class() -> None:
+    reference = reference_to("ref-1", Cart())
+
+    assert reference.get(REF_OPERATIONS_KEY) == ["iter", "len"]
+    # Not the private method, and not the attribute ``name``.
+    assert reference.get(REF_METHODS_KEY) == ["add_item", "merge"]
+
+
+def test_a_reference_carries_the_hash_of_its_object() -> None:
+    assert reference_to("ref-1", Label("OK")).get(REF_HASH_KEY) == hash("OK")
+
+
+def test_a_reference_to_an_unhashable_object_carries_no_hash() -> None:
+    reference = reference_to("ref-1", Unhashable())
+
+    assert REF_HASH_KEY in reference
+    assert reference.get(REF_HASH_KEY) is None
+
+
+def test_a_reference_to_a_generator_names_iter_and_next() -> None:
+    reference = reference_to("ref-1", numbers(3))
+
+    assert reference.get(REF_OPERATIONS_KEY) == ["iter", "next"]
+    assert {"close", "send", "throw"} <= set(reference.get(REF_METHODS_KEY, []))
+
+
+class _WithAnInstanceLength:
+    """An object with ``__len__`` on itself, not on its class: Python does not take it for a sized object."""
+
+    def __init__(self) -> None:
+        self.__len__ = lambda: 1
+
+
+def test_the_operations_come_from_the_class_without_its_metaclass() -> None:
+    # Every class is callable through its metaclass, and Python looks up ``len`` on the class, not the object.
+    assert reference_to("ref-1", Unhashable()).get(REF_OPERATIONS_KEY) == []
+    assert reference_to("ref-1", _WithAnInstanceLength()).get(REF_OPERATIONS_KEY) == []
+    assert reference_to("ref-1", Label).get(REF_OPERATIONS_KEY) == ["call"]
+
+
+class _Computed:
+    """A descriptor without ``__set__``, as the cached properties of many libraries are."""
+
+    def __get__(self, instance: object, owner: type | None = None) -> object:
+        return 1
+
+
+class _WithAttributes:
+    """A class with a property, cached properties, a class method and a static method."""
+
+    computed = _Computed()
+
+    @property
+    def size(self) -> int:
+        return 1
+
+    @functools.cached_property
+    def total(self) -> int:
+        return 2
+
+    @classmethod
+    def make(cls) -> "_WithAttributes":
+        return cls()
+
+    @staticmethod
+    def helper() -> int:
+        return 3
+
+
+def test_the_methods_of_a_class_are_those_that_can_be_called() -> None:
+    # A getter of an extension type, such as ``closed`` of ``BytesIO``, is read as an attribute, as a property is.
+    assert "closed" not in reference_to("ref-1", io.BytesIO()).get(REF_METHODS_KEY, [])
+    assert "read" in reference_to("ref-1", io.BytesIO()).get(REF_METHODS_KEY, [])
+    assert reference_to("ref-1", _WithAttributes()).get(REF_METHODS_KEY) == ["helper", "make"]
+
+
+class _CountingMeta(type):
+    """A metaclass that counts how often ``dir()`` lists the attributes of its classes."""
+
+    listed = 0
+
+    def __dir__(cls) -> list[str]:
+        _CountingMeta.listed += 1
+        return list(super().__dir__())
+
+
+class _Counted(metaclass=_CountingMeta):
+    def method(self) -> None:
+        pass
+
+
+def test_the_operations_and_methods_are_found_once_per_class() -> None:
+    reference_to("ref-1", _Counted())
+    listed = _CountingMeta.listed
+
+    reference_to("ref-2", _Counted())
+
+    assert _CountingMeta.listed == listed
+    assert reference_to("ref-3", _Counted()).get(REF_METHODS_KEY) == ["method"]
+
+
+@PICKLES
+def test_a_reference_without_the_new_fields_reads_as_empty(pickles: bool) -> None:
+    references = ClientSide()
+    client = ValueFormat(5 if pickles else None, references=references)
+
+    client.decode({REF_KEY: "ref-1", REF_TYPE_KEY: "shop.Cart", REF_REPR_KEY: "<Cart>"})
+    # A server in another language may send fields of other types; they count as missing.
+    client.decode({REF_KEY: "ref-2", REF_HASH_KEY: "1", REF_OPERATIONS_KEY: "len", REF_METHODS_KEY: [1]})
+    client.decode({REF_KEY: "ref-3", REF_HASH_KEY: 7, REF_OPERATIONS_KEY: ["len"], REF_METHODS_KEY: ["add_item"]})
+
+    assert references.resolved == [
+        {REF_KEY: "ref-1", REF_TYPE_KEY: "shop.Cart", REF_REPR_KEY: "<Cart>"},
+        {REF_KEY: "ref-2"},
+        {REF_KEY: "ref-3", REF_HASH_KEY: 7, REF_OPERATIONS_KEY: ["len"], REF_METHODS_KEY: ["add_item"]},
+    ]
+
+
+def test_the_caches_by_class_let_their_classes_go() -> None:
+    made = types.new_class("Made", exec_body=lambda namespace: namespace.update({"lock": threading.Lock()}))
+    reference_to("ref-1", made())
+    _server(True).encode(made())
+    made_dataclass = dataclasses.make_dataclass("MadeData", [("x", int)])
+    WITHOUT_PICKLES.encode(made_dataclass(1), made_dataclass)
+    gone = [weakref.ref(made), weakref.ref(made_dataclass)]
+
+    del made, made_dataclass
+    gc.collect()
+
+    assert [ref() for ref in gone] == [None, None]
+
+
+def _unpicklable_module_class() -> type:
+    """A class of a module that pickle finds now, and that is gone when the pickle is read."""
+    module = types.ModuleType("gone_module")
+    cls = types.new_class("Thing")
+    cls.__module__ = "gone_module"
+    module.Thing = cls  # type: ignore[attr-defined]
+    sys.modules["gone_module"] = module
+    return cls
+
+
+def test_the_references_that_decoding_does_not_reach_are_unread() -> None:
+    server, references = _server(False), ClientSide()
+    client = ValueFormat(5, references=references)
+    cart = Cart()
+    # Without pickles: the typed value before the reference cannot be decoded.
+    encoded: JsonValue = [{TYPE_KEY: "notinstalled.Point", "x": 1}, server.encode(cart)]
+    with pytest.raises(ValueDoesNotFitError):
+        client.decode(encoded)
+    # With a pickle: its class is gone before the reference is read.
+    thing = _unpicklable_module_class()
+    try:
+        pickled = _server(True).encode((thing(), Cart()))
+    finally:
+        del sys.modules["gone_module"]
+    with pytest.raises(ModuleNotFoundError):
+        client.decode(pickled)
+
+    assert references.unread_texts == [{"ref-1"}, {"ref-1"}]
+    assert references.resolved == []
+
+
+def test_references_in_finds_the_references_of_a_pickle_without_importing() -> None:
+    thing = _unpicklable_module_class()
+    try:
+        pickled = _server(True).encode((thing(), Cart(), [Cart()]))
+    finally:
+        del sys.modules["gone_module"]
+
+    assert WITH_PICKLES.references_in(pickled) == {"ref-1", "ref-2"}
+    assert "gone_module" not in sys.modules
+    assert WITH_PICKLES.references_in({PICKLED_KEY: "not hex"}) == set()
+    assert WITH_PICKLES.references_in([{REF_KEY: "ref-1"}, {REF_KEY: 7}]) == {"ref-1"}
 
 
 def test_a_reference_with_a_failing_repr_names_its_class() -> None:

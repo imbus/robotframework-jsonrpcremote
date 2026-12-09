@@ -10,3 +10,13 @@ A Cart Stays On The Server
     Log    ${cart}
     ${items}=    Items In    ${cart}
     Should Be Equal    ${items}    ${{["apples", "pears"]}}
+
+The Suite Uses The Cart As On The Server
+    ${cart}=    Open Cart    Bea
+    Should Be Equal    ${cart.owner}    Bea
+    IF    $cart    Fail    An empty cart is false.
+    Should Be Equal    ${cart.add('apples')}    ${1}
+    Should Be Equal    ${{len($cart)}}    ${1}
+    FOR    ${item}    IN    @{cart}
+        Should Be Equal    ${item}    apples
+    END

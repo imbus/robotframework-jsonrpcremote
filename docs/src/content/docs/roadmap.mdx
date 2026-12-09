@@ -75,9 +75,13 @@ welcome as
   other values and with pickles turned off. The server keeps the object until the
   suite no longer reaches the remote object; see
   [Values and types](/robotframework-jsonrpcremote/guides/values-and-types/#objects-that-stay-on-the-server).
+- A suite reads the attributes of a remote object, calls its methods, compares
+  it, asks for its truth value and iterates over it, each of them on the
+  server; `--no-object-access` turns that off. See
+  [Attributes, methods and operations](/robotframework-jsonrpcremote/guides/values-and-types/#attributes-methods-and-operations).
 - Typed values: dataclasses, enums, named tuples, standard types such as
-  `datetime`, `Decimal`, `bytes`, `UUID` and `Path`, tuples, sets and dicts
-  with keys other than strings, and classes that state their own form with
+  `datetime`, `Decimal`, `bytes`, `UUID` and `Path`, tuples, sets, slices and
+  dicts with keys other than strings, and classes that state their own form with
   `__json_form__` and `__from_json_form__` travel as JSON in a form of their own, which a
   server in another language reads and writes, with classes that client and
   server share by their module names. The library definition names the types of

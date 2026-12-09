@@ -30,6 +30,7 @@ them, clients may import any library that the server can import; see
 | `-v`, `--verbose`              | off                                                  | Log debug messages, with timestamps. |
 | `--send-tracebacks`            | off                                                  | Send the traceback of an unexpected error to the client; see [Errors and tracebacks](#errors-and-tracebacks). |
 | `--pickles`, `--no-pickles`    | on, or `ROBOT_JSONRPC_PICKLES`                       | Whether the server reads and sends pickles, which carry Python objects that JSON cannot hold between Python peers; see [Values](/robotframework-jsonrpcremote/reference/protocol/#values). |
+| `--object-access`, `--no-object-access` | on, or `ROBOT_JSONRPC_OBJECT_ACCESS`        | Whether clients may read the attributes of the objects that stay on the server, call their methods and apply operations to them; see [Objects that stay on the server](#objects-that-stay-on-the-server). |
 | `--version`                    |                                                      | Show the version and exit. |
 | `-h`, `--help`                 |                                                      | Show the options and exit. |
 
@@ -37,8 +38,8 @@ them, clients may import any library that the server can import; see
 
 An option on the command line takes precedence over its environment variable.
 A value that the option does not take, such as a port that is not a number,
-an unknown mode or a value of `ROBOT_JSONRPC_PICKLES` that is no truth value,
-ends the server with the usage error of the option and exit code 2, as on the
+an unknown mode or a value of `ROBOT_JSONRPC_PICKLES` or
+`ROBOT_JSONRPC_OBJECT_ACCESS` that is no truth value, ends the server with the usage error of the option and exit code 2, as on the
 command line.
 
 | Variable                  | Sets the default of |
@@ -48,6 +49,7 @@ command line.
 | `ROBOT_JSONRPC_PORT`      | `--port`            |
 | `ROBOT_JSONRPC_PIPE_NAME` | `--pipe-name`       |
 | `ROBOT_JSONRPC_PICKLES`   | `--pickles` and `--no-pickles`: `true`, `yes`, `on` or `1` turn pickles on, and `false`, `no`, `off`, `0`, `none` or an empty value turn them off, ignoring case, as Robot Framework reads them |
+| `ROBOT_JSONRPC_OBJECT_ACCESS` | `--object-access` and `--no-object-access`, with the truth values of `ROBOT_JSONRPC_PICKLES` |
 
 ## Pipe modes
 
@@ -126,6 +128,22 @@ shows it in a suite.
   server neither unpickles nor pickles anything. With pickles, it pickles only
   the objects that its libraries returned to decide what stays on the server,
   which reads nothing that a client sent.
+- **Object access:** a client may read an attribute of such an object, call
+  one of its methods and apply an operation to it, such as a comparison,
+  `len()` or the next item of an iterator. The server does it in the thread that
+  runs the keywords, in order with the keyword calls of the session, and answers
+  with the value as it answers with a return value: an object that stays on the
+  server comes as a new reference. An exception of the object goes to the client
+  with its type and message, and the session goes on.
+- **What a client reaches:** with object access, a client can read every
+  attribute and call every method of every object that the libraries handed out
+  in its session, not only their keywords, and arguments it sends reach those
+  methods. It reaches no other object, and no name that starts with `_`: the
+  server refuses such a name, a reference that the session does not hold and an
+  operation that the protocol does not list with the code `-32602`, before it
+  touches the object. `--no-object-access` turns object access off: the server
+  then refuses every such request with the code `-32601`, and references still
+  travel back to keywords.
 
 ## Starting
 

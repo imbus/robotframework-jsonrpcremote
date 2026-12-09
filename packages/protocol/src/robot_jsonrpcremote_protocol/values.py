@@ -18,12 +18,14 @@ stand-in for the object, which travels back as its reference.
 
 import base64
 import binascii
+import contextlib
 import copyreg
 import dataclasses
 import datetime
 import decimal
 import enum
 import importlib
+import inspect
 import io
 import math
 import pathlib
@@ -31,6 +33,7 @@ import pickle
 import types
 import typing
 import uuid
+import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Container, Mapping
 from typing import Any, Final, Literal, NotRequired, Protocol, Self, TypedDict, overload
@@ -43,7 +46,10 @@ if typing.TYPE_CHECKING:
 __all__ = [
     "NOT_DECLARED",
     "PICKLED_KEY",
+    "REF_HASH_KEY",
     "REF_KEY",
+    "REF_METHODS_KEY",
+    "REF_OPERATIONS_KEY",
     "REF_REPR_KEY",
     "REF_TYPE_KEY",
     "TYPE_KEY",
@@ -69,16 +75,27 @@ PICKLED_KEY: Final = "__pickled__"
 TYPE_KEY: Final = "__type__"
 VALUE_KEY: Final = "value"
 REF_KEY: Final = "__ref__"
-# The keys that a reference from the server carries for the client: the name of the class and a text that shows it.
+# The keys that a reference from the server carries for the client: the name of the class, a text that shows the
+# object, its hash or null, the operations of its class, and the names of the public methods of its class.
 REF_TYPE_KEY: Final = "type"
 REF_REPR_KEY: Final = "repr"
+REF_HASH_KEY: Final = "hash"
+REF_OPERATIONS_KEY: Final = "operations"
+REF_METHODS_KEY: Final = "methods"
 
 
-# A reference: the text that the server issued for an object, and, from the server, the name of its class and a text
-# that shows it. A client sends back the text alone.
+# A reference: the text that the server issued for an object, and, from the server, what the client knows of the
+# object without asking. A client sends back the text alone.
 ReferenceForm = TypedDict(
     "ReferenceForm",
-    {"__ref__": str, "type": NotRequired[str], "repr": NotRequired[str]},
+    {
+        "__ref__": str,
+        "type": NotRequired[str],
+        "repr": NotRequired[str],
+        "hash": NotRequired[int | None],
+        "operations": NotRequired[list[str]],
+        "methods": NotRequired[list[str]],
+    },
 )
 
 # A value as it travels: JSON. A reference travels as an object of the form ``ReferenceForm``.
@@ -205,6 +222,7 @@ _NAMED_TYPES: Final[dict[str, type]] = {
     "bytearray": bytearray,
     "UUID": uuid.UUID,
     "Path": pathlib.Path,
+    "slice": slice,
 }
 _NAMES_OF_TYPES: Final[dict[type, str]] = {cls: name for name, cls in _NAMED_TYPES.items()}
 
@@ -348,7 +366,8 @@ def _is_a(value: object, hint: object) -> bool:
         return True
     if not arguments or _is_named_tuple_type(cls):
         return True
-    if isinstance(value, tuple):
+    if isinstance(value, tuple) and issubclass(cls, tuple):
+        # ``tuple[A, B]`` declares an item for each place, ``tuple[A, ...]`` one for all.
         if len(arguments) == 2 and arguments[1] is Ellipsis:
             return all(_is_a(item, arguments[0]) for item in value)
         if arguments == ((),):
@@ -356,7 +375,7 @@ def _is_a(value: object, hint: object) -> bool:
         return len(value) == len(arguments) and all(_is_a(item, hint) for item, hint in zip(value, arguments))
     if isinstance(value, Mapping) and len(arguments) == 2:
         return all(_is_a(key, arguments[0]) and _is_a(item, arguments[1]) for key, item in value.items())
-    if isinstance(value, (list, set, frozenset)):
+    if isinstance(value, (list, tuple, set, frozenset)):
         return all(_is_a(item, arguments[0]) for item in value)
     return True
 
@@ -368,14 +387,15 @@ def _hint_name(hint: object) -> str:
     return str(hint).replace("typing.", "")
 
 
-_HINTS: Final[dict[type, dict[str, object]]] = {}
+# The caches by class hold their classes weakly: a server may see a class made at run time for each object.
+_HINTS: Final[weakref.WeakKeyDictionary[type, dict[str, object]]] = weakref.WeakKeyDictionary()
 
 # The methods by which a class says itself how pickle copies its objects, with those of ``object``.
 _OBJECT_PICKLING: Final = tuple(
     (name, getattr(object, name, None))
     for name in ("__reduce__", "__reduce_ex__", "__getstate__", "__getnewargs__", "__getnewargs_ex__")
 )
-_OWN_PICKLING: Final[dict[type, bool]] = {}
+_OWN_PICKLING: Final[weakref.WeakKeyDictionary[type, bool]] = weakref.WeakKeyDictionary()
 
 
 def _defines_own_pickling(cls: type) -> bool:
@@ -451,9 +471,16 @@ def _as_json(reference: ReferenceForm) -> dict[str, JsonValue]:
     return typing.cast(dict[str, JsonValue], reference)
 
 
+def _texts(value: object) -> list[str] | None:
+    """``value`` if it is a list of texts."""
+    if type(value) is not list or not all(type(item) is str for item in value):
+        return None
+    return typing.cast(list[str], value)
+
+
 def _reference_in(data: Mapping[str, object]) -> ReferenceForm:
-    """The reference that ``data``, an object with the key ``__ref__``, stands for; the keys of the server that are
-    no texts are left out, a text of the reference that is none is unknown."""
+    """The reference that ``data``, an object with the key ``__ref__``, stands for. A key of the server whose value
+    is not of its type is left out, as a missing one, and a text of the reference that is none is unknown."""
     text = data[REF_KEY]
     if type(text) is not str:
         raise UnknownReferenceError(text)
@@ -464,17 +491,94 @@ def _reference_in(data: Mapping[str, object]) -> ReferenceForm:
     shown = data.get(REF_REPR_KEY)
     if type(shown) is str:
         reference[REF_REPR_KEY] = shown
+    hashed = data.get(REF_HASH_KEY)
+    if type(hashed) is int:
+        reference[REF_HASH_KEY] = hashed
+    operations = _texts(data.get(REF_OPERATIONS_KEY))
+    if operations is not None:
+        reference[REF_OPERATIONS_KEY] = operations
+    methods = _texts(data.get(REF_METHODS_KEY))
+    if methods is not None:
+        reference[REF_METHODS_KEY] = methods
     return reference
 
 
+# The operations that a reference names if the class of its object has their special methods. The comparisons and the
+# truth value are not named: every object has them.
+_OPERATION_METHODS: Final = {
+    "call": "__call__",
+    "contains": "__contains__",
+    "getitem": "__getitem__",
+    "iter": "__iter__",
+    "len": "__len__",
+    "next": "__next__",
+}
+
+
+def _class_attribute(cls: type, name: str) -> object:
+    """The attribute ``name`` as the classes of ``cls`` define it, in the order of its MRO; ``None`` if none does.
+
+    Python looks up special methods so, and so does this, without running a descriptor and without the metaclass,
+    whose ``__call__`` every class would otherwise seem to have.
+    """
+    for base in cls.__mro__:
+        if name in base.__dict__:
+            return base.__dict__[name]
+    return None
+
+
+_SHAPES: Final[weakref.WeakKeyDictionary[type, tuple[tuple[str, ...], tuple[str, ...]]]] = weakref.WeakKeyDictionary()
+
+
+def _operations_and_methods(cls: type) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The operations of the objects of ``cls``, and the names of the public methods of ``cls``; once per class.
+
+    A method is a routine that can be called, or a class method. A property, a getter of an extension type and a
+    descriptor without ``__set__`` such as a cached property are attributes, not methods: the client reads their values.
+    """
+    known = _SHAPES.get(cls)
+    if known is not None:
+        return known
+    operations = tuple(
+        operation for operation, special in _OPERATION_METHODS.items() if _class_attribute(cls, special) is not None
+    )
+    methods = []
+    for name in dir(cls):
+        if name.startswith("_"):
+            continue
+        attribute = _class_attribute(cls, name)
+        # ``isroutine`` takes any descriptor without ``__set__`` for a method, also one that is no callable, such as
+        # a cached property; a class method is no callable itself, but bound to the class.
+        routine = inspect.isroutine(attribute)
+        if routine and (callable(attribute) or isinstance(attribute, classmethod)):
+            methods.append(name)
+    shape = _SHAPES[cls] = (operations, tuple(methods))
+    return shape
+
+
 def reference_to(text: str, value: object) -> ReferenceForm:
-    """The reference with ``text`` that the side that keeps ``value`` sends: with the name of its class and its repr."""
-    name = type_name(type(value))
+    """The reference with ``text`` that the side that keeps ``value`` sends: with the name of its class, its repr, its
+    hash or ``None``, the operations of its class and the names of the public methods of its class."""
+    cls = type(value)
+    name = type_name(cls)
     try:
         shown = repr(value)
     except Exception:
         shown = f"<{name} object>"
-    return {REF_KEY: text, REF_TYPE_KEY: name, REF_REPR_KEY: shown}
+    try:
+        hashed: int | None = hash(value)
+    except Exception:
+        # Usually a TypeError: the class sets ``__hash__`` to ``None``.
+        hashed = None
+    operations, methods = _operations_and_methods(cls)
+    return {
+        REF_KEY: text,
+        REF_TYPE_KEY: name,
+        REF_REPR_KEY: shown,
+        REF_HASH_KEY: hashed,
+        REF_OPERATIONS_KEY: list(operations),
+        REF_METHODS_KEY: list(methods),
+    }
 
 
 class References[C]:
@@ -510,6 +614,10 @@ class References[C]:
 
     def discard(self, carried: dict[str, C]) -> None:
         """Encoding a value failed, so the references of ``carried`` count nothing for it."""
+
+    def unread(self, texts: set[str]) -> None:
+        """The references of ``texts`` came in a value that this side did not decode in full, so nothing that it
+        carries counts them; the side that releases references releases them, once each."""
 
 
 class _Value:
@@ -584,10 +692,47 @@ def _references_in(encoded: JsonValue) -> set[str]:
             pending += item
         elif type(item) is dict:
             if REF_KEY in item:
-                found.add(item[REF_KEY])
+                text = item[REF_KEY]
+                if type(text) is str:
+                    found.add(text)
             else:
                 pending += item.values()
     return found
+
+
+class _StandIn:
+    """What a pickle that is only read for its references builds for any object: it takes any arguments and state."""
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        pass
+
+    def __setstate__(self, state: object) -> None:
+        pass
+
+    def __setitem__(self, key: object, value: object) -> None:
+        pass
+
+    def append(self, item: object) -> None:
+        pass
+
+    def extend(self, items: object) -> None:
+        pass
+
+
+class _ReferenceReader(pickle.Unpickler):
+    """Reads a pickle for the texts of the references in it, without importing a module or building an object of
+    a class: every class that the pickle names is a ``_StandIn``."""
+
+    def __init__(self, file: io.BytesIO) -> None:
+        super().__init__(file)
+        self.texts: set[str] = set()
+
+    def find_class(self, module_name: str, name: str) -> type:
+        return _StandIn
+
+    def persistent_load(self, pid: object) -> None:
+        if type(pid) is dict and type(pid.get(REF_KEY)) is str:
+            self.texts.add(pid[REF_KEY])
 
 
 def _resolve(references: References[Any] | None, data: ReferenceForm, value: _Value) -> object:
@@ -635,7 +780,7 @@ class ValueFormat:
         return encoded
 
     @overload
-    def decode(self, data: JsonValue) -> object: ...
+    def decode(self, data: JsonValue, *, check: bool = True) -> object: ...
 
     @overload
     def decode[T](self, data: JsonValue, declared: TypeForm[T], *, check: Literal[True] = True) -> T: ...
@@ -666,6 +811,13 @@ class ValueFormat:
                 value = self._unpickle(bytes.fromhex(pickled), state)
             else:
                 value = self._decode(data, declared, state)
+        except BaseException:
+            # The other side counted every reference in the value, also those that decoding did not reach.
+            if self.references is not None:
+                unread = self.references_in(data) - state.carried.keys()
+                if unread:
+                    self.references.unread(unread)
+            raise
         finally:
             # Also when decoding fails: the other side counted the value when it sent it.
             if self.references is not None and state.carried:
@@ -673,6 +825,23 @@ class ValueFormat:
         if check and not _is_a(value, declared):
             raise ValueDoesNotFitError(_hint_name(declared), data, f"it is of type {type_name(type(value))!r}")
         return value
+
+    def references_in(self, data: JsonValue) -> set[str]:
+        """The texts of the references that ``data``, a value as it travels, holds, also inside a pickle, without
+        decoding it: for the references of a value that this side does not decode in full, or not at all."""
+        if type(data) is dict and PICKLED_KEY in data:
+            pickled = data[PICKLED_KEY]
+            if type(pickled) is not str:
+                return set()
+            try:
+                reader = _ReferenceReader(io.BytesIO(bytes.fromhex(pickled)))
+            except ValueError:
+                return set()
+            # What the pickle holds up to where it cannot be read, if it is broken.
+            with contextlib.suppress(Exception):
+                reader.load()
+            return reader.texts
+        return _references_in(data)
 
     # --- encoding ---------------------------------------------------------------------------------------------
 
@@ -843,6 +1012,9 @@ class ValueFormat:
             return value.as_posix() if isinstance(value, pathlib.Path) else _NO_FORM
         if not (type(value) is cls or (cls is dict and self._is_dict(value))):
             return _NO_FORM
+        if not _is_built_from_typed_json(cls):
+            # A subclass of a kind with a form, such as a subclass of ``float``, which only the class could rebuild.
+            return _NO_FORM
         # From here on, ``value`` is of the class ``cls`` itself; each branch states what that means for mypy.
         if _has_own_form(cls):
             # The class's own form comes first; its parts travel like the fields of a dataclass without types.
@@ -872,6 +1044,8 @@ class ValueFormat:
         if isinstance(value, (set, frozenset)):
             item = arguments[0] if arguments else NOT_DECLARED
             return [self._encode(member, item, state) for member in value]
+        if isinstance(value, slice):
+            return [self._encode(part, NOT_DECLARED, state) for part in (value.start, value.stop, value.step)]
         if isinstance(value, Mapping):
             key_hint, value_hint = arguments if len(arguments) == 2 else (NOT_DECLARED, NOT_DECLARED)
             if _has_text_keys(value):
@@ -1018,6 +1192,11 @@ class ValueFormat:
                 hints_of_items = [arguments[0] if arguments else NOT_DECLARED] * len(data)
             items = [self._decode(item, hint, state) for item, hint in zip(data, hints_of_items)]
             return tuple(items) if cls is tuple else (set(items) if cls is set else frozenset(items))
+        if cls is slice:
+            if not isinstance(data, list) or len(data) != 3:
+                raise does_not_fit("its form is an array of start, stop and step")
+            start, stop, step = (self._decode(part, NOT_DECLARED, state) for part in data)
+            return slice(start, stop, step)
         if cls is OrderedDict:
             built = self._decode_container(data, dict, arguments, state)
             if not isinstance(built, dict):

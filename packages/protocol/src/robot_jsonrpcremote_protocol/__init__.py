@@ -1,13 +1,16 @@
 from abc import abstractmethod
 from dataclasses import dataclass
 from enum import Enum, IntEnum
-from typing import Any, TypeAlias
+from typing import Any, Final, TypeAlias
 
-from jsonrpcpeer import JsonRpcEndpoint, rpc_notification, rpc_request
+from jsonrpcpeer import JsonRpcEndpoint, JsonRpcErrorCode, JsonRpcResponseError, rpc_notification, rpc_request
 
 from .values import NOT_DECLARED as NOT_DECLARED
 from .values import PICKLED_KEY as PICKLED_KEY
+from .values import REF_HASH_KEY as REF_HASH_KEY
 from .values import REF_KEY as REF_KEY
+from .values import REF_METHODS_KEY as REF_METHODS_KEY
+from .values import REF_OPERATIONS_KEY as REF_OPERATIONS_KEY
 from .values import REF_REPR_KEY as REF_REPR_KEY
 from .values import REF_TYPE_KEY as REF_TYPE_KEY
 from .values import TYPE_KEY as TYPE_KEY
@@ -235,6 +238,44 @@ class ReleaseReferencesParams:
 
 
 @dataclass
+class GetAttributeParams:
+    # The text of a reference that the server sent.
+    ref: str
+    name: str
+
+
+@dataclass
+class CallMethodParams:
+    # The text of a reference that the server sent.
+    ref: str
+    name: str
+    # Encoded as the arguments of a keyword call.
+    args: list[AnyType] | None = None
+    kwargs: dict[str, AnyType] | None = None
+
+
+@dataclass
+class OperationParams:
+    # The text of a reference that the server sent.
+    ref: str
+    # One of OPERATIONS.
+    operation: str
+    # The other operands, encoded as the arguments of a keyword call.
+    args: list[AnyType] | None = None
+    # The named arguments of `call`, the only operation that takes some.
+    kwargs: dict[str, AnyType] | None = None
+
+
+# The operations of `robot/operation`: the comparisons and the truth value, which every object has, and those that a
+# reference names in its `operations`.
+OPERATIONS: Final = ("eq", "ne", "lt", "le", "gt", "ge", "bool", "len", "contains", "getitem", "iter", "next", "call")
+
+# The built-in exceptions that the error of an object request names, also for an exception of a subclass, so that the
+# client raises them as such: Python relies on them in `hasattr()`, iteration, item access and its operators.
+OBJECT_ERRORS: Final = ("AttributeError", "IndexError", "KeyError", "StopIteration", "TypeError")
+
+
+@dataclass
 class LogParams:
     message: str
     level: LogLevel | None = None
@@ -250,6 +291,10 @@ IMPORT_LIBRARY_REQUEST = "robot/import_library"
 FINALIZE_LIBRARY_REQUEST = "robot/finalize_library"
 RUN_KEYWORD_REQUEST = "robot/run_keyword"
 
+GET_ATTRIBUTE_REQUEST = "robot/get_attribute"
+CALL_METHOD_REQUEST = "robot/call_method"
+OPERATION_REQUEST = "robot/operation"
+
 RELEASE_REFERENCES_NOTIFICATION = "robot/release_references"
 
 SHUTDOWN_REQUEST = "robot/shutdown"
@@ -258,6 +303,10 @@ EXIT_NOTIFICATION = "robot/exit"
 LOG_NOTIFICATION = "robot/log"
 SET_LOG_LEVEL_NOTIFICATION = "robot/set_log_level"
 TRACE_NOTIFICATION = "robot/trace"
+
+
+def _no_object_access(method: str) -> JsonRpcResponseError:
+    return JsonRpcResponseError(JsonRpcErrorCode.METHOD_NOT_FOUND, f"This server does not answer `{method}`.")
 
 
 class ServerEndpoint(JsonRpcEndpoint):
@@ -286,6 +335,24 @@ class ServerEndpoint(JsonRpcEndpoint):
     @rpc_notification(RELEASE_REFERENCES_NOTIFICATION)
     async def release_references(self, params: ReleaseReferencesParams) -> None:
         """The client no longer holds these references; a server that sends no references never gets this."""
+
+    # The requests about the objects that a server keeps. A server that sends no references, or that turns the access
+    # off, refuses them as methods that it does not have.
+
+    @rpc_request(GET_ATTRIBUTE_REQUEST)
+    async def get_attribute(self, params: GetAttributeParams) -> RunKeywordResult:
+        """Read an attribute of an object that the session keeps."""
+        raise _no_object_access(GET_ATTRIBUTE_REQUEST)
+
+    @rpc_request(CALL_METHOD_REQUEST)
+    async def call_method(self, params: CallMethodParams) -> RunKeywordResult:
+        """Call a method of an object that the session keeps."""
+        raise _no_object_access(CALL_METHOD_REQUEST)
+
+    @rpc_request(OPERATION_REQUEST)
+    async def operation(self, params: OperationParams) -> RunKeywordResult:
+        """Apply one of ``OPERATIONS`` to an object that the session keeps."""
+        raise _no_object_access(OPERATION_REQUEST)
 
     @rpc_request(FINALIZE_LIBRARY_REQUEST)
     @abstractmethod

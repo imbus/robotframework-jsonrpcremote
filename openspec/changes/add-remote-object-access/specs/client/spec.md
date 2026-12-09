@@ -33,9 +33,14 @@ For each name in the `methods` of its reference, a remote object SHALL have a me
 - **WHEN** a suite uses `${cart.merge($other)}`, where `$other` is a remote object of the same session
 - **THEN** the method gets the object that `$other` stands for
 
+#### Scenario: A method as an argument
+
+- **WHEN** a suite passes `${cart.add_item}` to a keyword
+- **THEN** the call fails before anything is sent, with a `TypeError` that says that the method of a remote object does not travel
+
 ### Requirement: Comparisons and the truth value of a remote object are the server's
 
-`==`, `!=`, `<`, `<=`, `>` and `>=` with a remote object, and `bool()` of it, SHALL send `robot/operation` and give its result. Two remote objects for the same reference of the same session SHALL be equal without a request, and a remote object SHALL NOT be equal to one of another session, without a request.
+`==`, `!=`, `<`, `<=`, `>` and `>=` with a remote object, and `bool()` of it, SHALL send `robot/operation` and give its result. Two remote objects for the same reference of the same session SHALL be equal without a request, and a remote object SHALL NOT be equal to one of another session, without a request. `==` and `!=` with a value that cannot be sent SHALL compare by identity, without a request, as Python does for a comparison that does not apply.
 
 #### Scenario: An attribute compared with its value
 
@@ -54,7 +59,7 @@ For each name in the `methods` of its reference, a remote object SHALL have a me
 
 ### Requirement: A remote object has the operations of its object
 
-A remote object SHALL support `len()`, `in`, `[]`, iteration and calling exactly when the `operations` of its reference name them, each with a `robot/operation` request. `iter()` SHALL give a remote object for the iterator that the server returns, or the remote object itself when its object is an iterator. Each `next()` SHALL ask for exactly one item, and the end SHALL raise `StopIteration`.
+A remote object SHALL support `len()`, `in`, `[]`, iteration and calling exactly when the `operations` of its reference name them, each with a `robot/operation` request, calling also with named arguments. A key that is a slice SHALL travel also without pickles.
 
 #### Scenario: A FOR loop over the children of an element
 
@@ -66,6 +71,20 @@ A remote object SHALL support `len()`, `in`, `[]`, iteration and calling exactly
 - **WHEN** a remote object's reference names no operations
 - **THEN** `isinstance(obj, collections.abc.Iterable)` is false, and `len(obj)` raises `TypeError` without a request
 
+#### Scenario: A sequence without `__iter__`
+
+- **WHEN** the object has `__getitem__` and `__len__`, but no `__iter__`, and a suite evaluates `list($shelf)`
+- **THEN** it gets the items, as Python's iteration by index ends at the `IndexError` of the server
+
+#### Scenario: A slice without pickles
+
+- **WHEN** a suite with `rpc_pickles=False` uses `${cart}[1:]`
+- **THEN** the server gets the slice, and the variable resolves to what `[]` gave there
+
+### Requirement: A remote iterator gives one item per request
+
+`iter()` of a remote object SHALL give the iterator that the server returns, as any result travels, or the remote object itself when its object is an iterator. Each `next()` of a remote iterator SHALL ask for exactly one item, and the end SHALL raise `StopIteration`.
+
 #### Scenario: One item per request
 
 - **WHEN** a suite takes two items from a remote iterator of a generator with ten items
@@ -73,7 +92,7 @@ A remote object SHALL support `len()`, `in`, `[]`, iteration and calling exactly
 
 ### Requirement: An exception on the server keeps its type where Python relies on it
 
-When a request about a remote object gives an `error`, the client SHALL raise `AttributeError`, `StopIteration` or `TypeError` for those types, and otherwise an error whose message names the type and the message from the server.
+When a request about a remote object gives an `error`, the client SHALL raise `AttributeError`, `IndexError`, `KeyError`, `StopIteration` or `TypeError` for those types, with the traceback of the server as a note, and otherwise an error whose message names the type and the message from the server.
 
 #### Scenario: hasattr
 
@@ -85,14 +104,33 @@ When a request about a remote object gives an `error`, the client SHALL raise `A
 - **WHEN** a method of the object raises `ValueError: bad item`
 - **THEN** the call fails with a message that names `ValueError` and `bad item`
 
+#### Scenario: An index beyond the end
+
+- **WHEN** a suite uses `${shelf}[9]`, and the object has fewer items
+- **THEN** the variable fails to resolve with the message of Robot Framework for an index that a sequence does not have
+
 ### Requirement: Requests about remote objects of an ended session fail
 
-Reading an attribute, calling a method or applying an operation to a remote object of a session that has ended SHALL fail with a `TypeError` that says that the object belongs to a session that has ended, without a request.
+Reading an attribute, getting or calling a method or applying an operation to a remote object of a session that has ended SHALL fail with a `TypeError` that says that the object belongs to a session that has ended, without a request.
 
 #### Scenario: After the session ended
 
 - **WHEN** a suite with `rpc_scope=TEST` keeps a remote object in a suite variable and uses `${obj.name}` in the next test
 - **THEN** the variable fails to resolve with a `TypeError` that says that the object belongs to a session that has ended
+
+### Requirement: The references of a result that the client does not decode are released
+
+When the client does not decode a result in full, because a part of it fails, or not at all, because it no longer waits for it, it SHALL release each reference in the result once, also one inside a pickle, without making a remote object for it, so that the server does not keep its object until the session ends.
+
+#### Scenario: A part that fails
+
+- **WHEN** a keyword returns a value of a class that the client cannot import, and a reference after it
+- **THEN** the keyword fails, and the client releases the reference once
+
+#### Scenario: A result that nobody waits for
+
+- **WHEN** a timeout of Robot Framework interrupts a method call of a remote object, and its result with a reference arrives later
+- **THEN** the client releases the reference once
 
 ## MODIFIED Requirements
 

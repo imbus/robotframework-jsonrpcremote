@@ -11,10 +11,16 @@ from robot.utils import DotDict
 
 from jsonrpcpeer import JsonRpcErrorCode, JsonRpcPeer, JsonRpcResponseError
 from robot_jsonrpcremote_protocol import (
+    CALL_METHOD_REQUEST,
+    GET_ATTRIBUTE_REQUEST,
+    OPERATION_REQUEST,
+    AnyType,
+    CallMethodParams,
     ClientEndpoint,
     ExitParams,
     FinalizeLibraryParams,
     FinalizeLibraryResult,
+    GetAttributeParams,
     ImportLibraryParams,
     ImportLibraryResult,
     InitializedParams,
@@ -22,6 +28,7 @@ from robot_jsonrpcremote_protocol import (
     InitializeResult,
     LogLevel,
     LogParams,
+    OperationParams,
     ReleaseReferencesParams,
     RobotJsonRpcErrorCode,
     RunKeywordParams,
@@ -38,7 +45,13 @@ from robot_jsonrpcremote_protocol import (
 
 from .__version__ import __version__
 from ._references import SessionReferences
-from ._runner import DEFAULT_VALUE_FORMAT, KeywordFailedError, RobotRemoteContext
+from ._runner import (
+    DEFAULT_VALUE_FORMAT,
+    OPERATIONS_OF_OBJECTS,
+    KeywordFailedError,
+    ObjectAction,
+    RobotRemoteContext,
+)
 
 logger = logging.getLogger("robot_jsonrpcremote_server.endpoint")
 
@@ -72,6 +85,15 @@ def _counted(handler: _Handler) -> _Handler:
     return cast(_Handler, counted)
 
 
+def _check_public(name: str) -> None:
+    """Refuse a name that starts with ``_``: object requests reach only the public names of an object."""
+    if name.startswith("_"):
+        raise JsonRpcResponseError(
+            JsonRpcErrorCode.INVALID_PARAMS,
+            f"'{name}' is no public name: object requests reach only names that do not start with '_'.",
+        )
+
+
 def _robot_log_level_to_protocol_level(level: str) -> LogLevel:
     level_map = {
         "TRACE": LogLevel.TRACE,
@@ -92,10 +114,13 @@ class RobotServerEndpoint(ServerEndpoint):
         libraries: Sequence[str] | None = None,
         verbose: bool = False,
         pickles: bool = True,
+        object_access: bool = True,
     ) -> None:
         self.remote_context = remote_context
         # Whether the server reads pickles; with --no-pickles, it states none in its answer to `initialize`.
         self.reads_pickles = pickles
+        # Whether the server answers object requests; --no-object-access turns them off.
+        self.object_access = object_access
         # The objects that this connection keeps.
         self.references = SessionReferences()
         # The value format that this client agreed with the server in `initialize`.
@@ -261,6 +286,74 @@ class RobotServerEndpoint(ServerEndpoint):
         except KeywordFailedError as failure:
             # A test result, not an error of the server.
             logger.debug("Keyword '%s' failed: %s", params.name, failure.error.message)
+            return RunKeywordResult(error=failure.error)
+
+    @_counted
+    async def get_attribute(self, params: GetAttributeParams) -> RunKeywordResult:
+        self._check_object_access(GET_ATTRIBUTE_REQUEST)
+        _check_public(params.name)
+        name = params.name
+
+        def read(target: object, args: list[Any], kwargs: dict[str, Any]) -> object:
+            return getattr(target, name)
+
+        return await self._object_request(params.ref, read, [], {})
+
+    @_counted
+    async def call_method(self, params: CallMethodParams) -> RunKeywordResult:
+        self._check_object_access(CALL_METHOD_REQUEST)
+        _check_public(params.name)
+        name = params.name
+
+        def call(target: object, args: list[Any], kwargs: dict[str, Any]) -> object:
+            return getattr(target, name)(*args, **kwargs)
+
+        return await self._object_request(params.ref, call, params.args or [], params.kwargs or {})
+
+    @_counted
+    async def operation(self, params: OperationParams) -> RunKeywordResult:
+        self._check_object_access(OPERATION_REQUEST)
+        operation = OPERATIONS_OF_OBJECTS.get(params.operation)
+        if operation is None:
+            raise JsonRpcResponseError(
+                JsonRpcErrorCode.INVALID_PARAMS, f"'{params.operation}' is no operation of the protocol."
+            )
+        if params.kwargs and params.operation != "call":
+            raise JsonRpcResponseError(
+                JsonRpcErrorCode.INVALID_PARAMS, f"'{params.operation}' takes no named arguments; only 'call' does."
+            )
+
+        def apply(target: object, args: list[Any], kwargs: dict[str, Any]) -> object:
+            return operation(target, *args, **kwargs)
+
+        return await self._object_request(params.ref, apply, params.args or [], params.kwargs or {})
+
+    def _check_object_access(self, method: str) -> None:
+        if not self.object_access:
+            raise JsonRpcResponseError(
+                JsonRpcErrorCode.METHOD_NOT_FOUND,
+                f"This server does not answer `{method}`: it was started with --no-object-access.",
+            )
+
+    async def _object_request(
+        self, ref: str, action: ObjectAction, args: list[AnyType], kwargs: dict[str, AnyType]
+    ) -> RunKeywordResult:
+        # Submitted before the first await, like a keyword call: it runs in order with the calls and releases.
+        try:
+            return RunKeywordResult(
+                result=await self.remote_context.object_request(
+                    self.references,
+                    ref,
+                    action,
+                    args,
+                    kwargs,
+                    subscriber=self,
+                    value_format=self.value_format,
+                    server_reads_pickles=self.reads_pickles,
+                )
+            )
+        except KeywordFailedError as failure:
+            # What the object raised: a result for the client, not an error of the server.
             return RunKeywordResult(error=failure.error)
 
     async def release_references(self, params: ReleaseReferencesParams) -> None:

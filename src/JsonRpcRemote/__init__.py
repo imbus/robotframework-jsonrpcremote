@@ -1,4 +1,5 @@
 import asyncio
+import builtins
 import concurrent.futures
 import contextlib
 import functools
@@ -11,11 +12,11 @@ import time
 import types
 import typing
 import weakref
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from enum import Enum
-from threading import Event, Lock, RLock, Thread
-from typing import Any, TypeVar, cast
+from threading import Event, Lock, RLock, Thread, current_thread
+from typing import Any, ClassVar, TypeVar, cast
 from urllib.parse import urlparse
 
 from robot import result, running
@@ -23,6 +24,7 @@ from robot.api import TypeInfo, logger
 from robot.api.interfaces import Arguments, Tags, TypeHints
 from robot.errors import RemoteError
 from robot.libraries.BuiltIn import BuiltIn, RobotNotRunningError
+from robot.output.librarylogger import LOGGING_THREADS
 from robot.utils import DotDict, secs_to_timestr, timestr_to_secs
 
 from jsonrpcpeer import (
@@ -34,22 +36,30 @@ from jsonrpcpeer import (
 )
 from robot_jsonrpcremote_protocol import (
     NOT_DECLARED,
+    OBJECT_ERRORS,
+    REF_HASH_KEY,
     REF_KEY,
+    REF_METHODS_KEY,
+    REF_OPERATIONS_KEY,
     REF_REPR_KEY,
     REF_TYPE_KEY,
+    AnyType,
     ArgumentDefinition,
     ArgumentKind,
+    CallMethodParams,
     ClientCapabilities,
     ClientEndpoint,
     ClientInfo,
     ExitParams,
     FinalizeLibraryParams,
+    GetAttributeParams,
     ImportLibraryParams,
     InitializedParams,
     InitializeParams,
     KeywordDefinition,
     LibraryDefinition,
     LogParams,
+    OperationParams,
     PickleNotAgreedError,
     ReferenceForm,
     References,
@@ -237,19 +247,37 @@ class RemoteObject:
     """An object that stays on the server, as a keyword of a remote library returned it.
 
     It shows the server's description of the object, and travels back to the keywords of its own session as the
-    reference to the object, so that they get the object itself. Its attributes and methods stay on the server. The
-    server keeps the object as long as the suite can reach a remote object for it.
+    reference to the object, so that they get the object itself. Reading one of its attributes, calling one of its
+    methods, comparing it and its truth value ask the server, which answers with the current state of the object;
+    each read asks again. Of ``len()``, ``in``, ``[]``, iteration and calling, it has exactly those that its object has.
+    ``str()``, ``repr()`` and ``hash()`` stay local. The server keeps the object as long as the suite can reach a
+    remote object for it.
     """
 
-    __slots__ = ("__weakref__", "_count", "_ref", "_references", "_repr", "_type")
+    __slots__ = ("__weakref__", "_count", "_hash", "_methods", "_ref", "_references", "_repr", "_type")
 
-    def __init__(self, ref: str, type_name: str, shown: str, references: "_RemoteObjects", count: list[int]) -> None:
+    # The operations of the object that this class of remote objects forwards: those of its reference.
+    _operations: ClassVar[frozenset[str]] = frozenset()
+
+    def __init__(
+        self,
+        ref: str,
+        type_name: str,
+        shown: str,
+        references: "_RemoteObjects",
+        count: list[int],
+        hashed: int | None = None,
+        methods: frozenset[str] = frozenset(),
+    ) -> None:
         self._ref = ref
         self._type = type_name
         self._repr = shown
         self._references = references
         # The results that carried the reference since this remote object was made; shared with its finalizer.
         self._count = count
+        # The hash of the object on the server, so that objects that the server finds equal have equal hashes.
+        self._hash = hashed
+        self._methods = methods
 
     def __repr__(self) -> str:
         return self._repr
@@ -257,24 +285,59 @@ class RemoteObject:
     def __str__(self) -> str:
         return self._repr
 
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, RemoteObject):
-            return NotImplemented
-        return other._references is self._references and other._ref == self._ref
+    # The comparisons give what the operator gave on the server, usually a ``bool``.
+
+    def __eq__(self, other: object) -> Any:
+        if isinstance(other, RemoteObject):
+            if other._references is not self._references:
+                # The servers of two sessions cannot compare their objects.
+                return False
+            if other._ref == self._ref:
+                return True
+        return self._references.compare(self, "eq", other)
+
+    def __ne__(self, other: object) -> Any:
+        if isinstance(other, RemoteObject):
+            if other._references is not self._references:
+                return True
+            if other._ref == self._ref:
+                return False
+        return self._references.compare(self, "ne", other)
+
+    def __lt__(self, other: object) -> Any:
+        return self._references.operation(self, "lt", other)
+
+    def __le__(self, other: object) -> Any:
+        return self._references.operation(self, "le", other)
+
+    def __gt__(self, other: object) -> Any:
+        return self._references.operation(self, "gt", other)
+
+    def __ge__(self, other: object) -> Any:
+        return self._references.operation(self, "ge", other)
+
+    def __bool__(self) -> bool:
+        return bool(self._references.operation(self, "bool"))
 
     def __hash__(self) -> int:
-        return hash((id(self._references), self._ref))
+        if self._hash is None:
+            raise TypeError(f"A remote object of '{self._type}' is unhashable, as its object on the server is.")
+        return self._hash
 
-    if not typing.TYPE_CHECKING:
-        # Hidden from type checkers, so that they report any attribute of the object as one that it does not have.
-
-        def __getattr__(self, name: str) -> typing.NoReturn:
-            # Only called for attributes that the remote object does not have.
-            type_name = object.__getattribute__(self, "_type")
+    def __getattr__(self, name: str) -> Any:
+        # Only called for attributes that the remote object does not have, so for every name of its object.
+        type_name = object.__getattribute__(self, "_type")
+        if name.startswith("_"):
             raise AttributeError(
-                f"A remote object of '{type_name}' has no attribute '{name}' here: the object stays on the server, "
-                "where only the keywords of its library use it."
+                f"A remote object of '{type_name}' has no attribute '{name}' here: names that start with '_' stay "
+                "on the server."
             )
+        references = object.__getattribute__(self, "_references")
+        if name in object.__getattribute__(self, "_methods"):
+            # Getting the method asks nothing, but like any use, it fails for a session that has ended.
+            references.check_session(self)
+            return RemoteMethod(self, name)
+        return references.get_attribute(self, name)
 
     def __copy__(self) -> "RemoteObject":
         return self
@@ -284,6 +347,107 @@ class RemoteObject:
 
     def __reduce_ex__(self, protocol: typing.SupportsIndex) -> typing.NoReturn:
         raise TypeError(f"A remote object of '{self._type}' travels only to the keywords of its own session.")
+
+
+class RemoteMethod:
+    """A method of an object that stays on the server: calling it calls the method there, with one request."""
+
+    __slots__ = ("_name", "_remote")
+
+    def __init__(self, remote: RemoteObject, name: str) -> None:
+        self._remote = remote
+        self._name = name
+
+    def __call__(self, *args: object, **kwargs: object) -> Any:
+        return self._remote._references.call_method(self._remote, self._name, args, kwargs)
+
+    def __repr__(self) -> str:
+        return f"<remote method {self._name} of {self._remote!r}>"
+
+    def __reduce_ex__(self, protocol: typing.SupportsIndex) -> typing.NoReturn:
+        raise TypeError(
+            f"The method '{self._name}' of a remote object of '{self._remote._type}' does not travel: call it, or "
+            "pass the remote object."
+        )
+
+
+# The special methods of the operations that a reference may name, which only the remote objects of objects that have
+# them have.
+
+
+def _remote_len(self: RemoteObject) -> int:
+    return cast(int, self._references.operation(self, "len"))
+
+
+def _remote_contains(self: RemoteObject, item: object) -> bool:
+    return bool(self._references.operation(self, "contains", item))
+
+
+def _remote_getitem(self: RemoteObject, key: object) -> Any:
+    return self._references.operation(self, "getitem", key)
+
+
+def _remote_iter(self: RemoteObject) -> Iterator[Any]:
+    if "next" in self._operations:
+        # An iterator is its own iterator, as on the server.
+        return cast(Iterator[Any], self)
+    return iter(self._references.operation(self, "iter"))
+
+
+def _remote_next(self: RemoteObject) -> Any:
+    return self._references.operation(self, "next")
+
+
+def _remote_call(self: RemoteObject, *args: object, **kwargs: object) -> Any:
+    return self._references.operation(self, "call", *args, **kwargs)
+
+
+_SPECIAL_METHODS: dict[str, tuple[str, Callable[..., Any]]] = {
+    "call": ("__call__", _remote_call),
+    "contains": ("__contains__", _remote_contains),
+    "getitem": ("__getitem__", _remote_getitem),
+    "iter": ("__iter__", _remote_iter),
+    "len": ("__len__", _remote_len),
+    "next": ("__next__", _remote_next),
+}
+
+# A class of remote objects for each set of operations, so that a remote object has exactly the special methods that
+# its object has, as `isinstance()` checks and Robot Framework see them.
+_REMOTE_CLASSES: dict[frozenset[str], type[RemoteObject]] = {frozenset(): RemoteObject}
+_REMOTE_CLASSES_LOCK = Lock()
+
+
+def _remote_class(operations: Sequence[str]) -> type[RemoteObject]:
+    """The class of the remote objects whose objects have ``operations``; an operation that it does not know counts
+    as none."""
+    known = frozenset(operation for operation in operations if operation in _SPECIAL_METHODS)
+    with _REMOTE_CLASSES_LOCK:
+        cls = _REMOTE_CLASSES.get(known)
+        if cls is None:
+            namespace: dict[str, Any] = {"__slots__": (), "__module__": RemoteObject.__module__, "_operations": known}
+            for operation in sorted(known):
+                special, function = _SPECIAL_METHODS[operation]
+                namespace[special] = function
+            cls = _REMOTE_CLASSES[known] = type("RemoteObject", (RemoteObject,), namespace)
+    return cls
+
+
+# The built-in exceptions that the client raises as such for an object request, by their names.
+_KEPT_ERRORS: dict[str, type[Exception]] = {name: getattr(builtins, name) for name in OBJECT_ERRORS}
+
+
+def _object_failure(error: RunKeywordError) -> Exception:
+    """The exception for what the object on the server raised: with its own type where Python relies on it."""
+    kept = _KEPT_ERRORS.get(error.type) if error.type is not None else None
+    if kept is not None:
+        raised = StopIteration() if kept is StopIteration else kept(error.message)
+        if error.traceback:
+            # Robot Framework logs the notes with the traceback, as it logs the details of a RemoteError.
+            raised.add_note(_REMOTE_MARK + error.traceback)
+        return raised
+    message = f"{error.type}: {error.message}" if error.type else error.message
+    failure: Exception = RemoteError(message, _REMOTE_MARK + error.traceback if error.traceback else "")
+    return failure
 
 
 class _ForeignRemoteObjectError(TypeError):
@@ -305,9 +469,11 @@ class _RemoteObjects(References[RemoteObject]):
     The lock is reentrant, since that thread may hold it already.
     """
 
-    def __init__(self, resources: "_SessionResources") -> None:
+    def __init__(self, resources: "_SessionResources", session: Callable[[], "_Session | None"]) -> None:
         super().__init__()
         self._resources = resources
+        # The session, by a weak reference: the remote objects must not keep it.
+        self._session = session
         self._lock = RLock()
         self._objects: weakref.WeakValueDictionary[str, RemoteObject] = weakref.WeakValueDictionary()
         # The counts to release, by the text of the reference, in the order in which they were released.
@@ -333,7 +499,9 @@ class _RemoteObjects(References[RemoteObject]):
             remote = self._objects.get(text)
             if remote is None:
                 count = [0]
-                remote = RemoteObject(text, type_name, shown, self, count)
+                cls = _remote_class(data.get(REF_OPERATIONS_KEY, []))
+                methods = frozenset(data.get(REF_METHODS_KEY, []))
+                remote = cls(text, type_name, shown, self, count, data.get(REF_HASH_KEY), methods)
                 weakref.finalize(remote, self._released, text, count).atexit = False
                 self._objects[text] = remote
             else:
@@ -351,15 +519,116 @@ class _RemoteObjects(References[RemoteObject]):
         """The session has ended. Without the lock: it may run while a stuck thread holds it."""
         self.ended = True
 
+    # --- object requests, from Robot Framework's thread ------------------------------------------------------------
+
+    def get_attribute(self, remote: RemoteObject, name: str) -> Any:
+        session = self._session_of(remote)
+        params = GetAttributeParams(ref=remote._ref, name=name)
+        return self._send(session, lambda server: server.get_attribute(params))
+
+    def call_method(self, remote: RemoteObject, name: str, args: Sequence[object], kwargs: Mapping[str, object]) -> Any:
+        session = self._session_of(remote)
+        encoded_kwargs = {key: _encode_operand(session, value, key) for key, value in kwargs.items()}
+        params = CallMethodParams(
+            ref=remote._ref,
+            name=name,
+            args=[_encode_operand(session, value, str(index)) for index, value in enumerate(args, start=1)],
+            kwargs=encoded_kwargs,
+        )
+        # Without the arguments, which may hold secrets.
+        logger.debug(f"Calling the method '{name}' of a remote object of '{remote._type}'.")
+        return self._send(session, lambda server: server.call_method(params))
+
+    def operation(self, remote: RemoteObject, operation: str, *args: object, **kwargs: object) -> Any:
+        """Apply ``operation`` to the object of ``remote``, with the other operands ``args`` and, for ``call``, the
+        named arguments ``kwargs``."""
+        session = self._session_of(remote)
+        params = OperationParams(
+            ref=remote._ref,
+            operation=operation,
+            args=[_encode_operand(session, value, str(index)) for index, value in enumerate(args, start=1)],
+            kwargs={key: _encode_operand(session, value, key) for key, value in kwargs.items()} or None,
+        )
+        return self._send(session, lambda server: server.operation(params))
+
+    def compare(self, remote: RemoteObject, operation: str, other: object) -> Any:
+        """``==`` or ``!=`` on the server; ``NotImplemented`` for a value that cannot travel, as Python expects of a
+        comparison that does not apply, so that it compares by identity."""
+        session = self._session_of(remote)
+        try:
+            operand = _encode_operand(session, other, "1")
+        except Exception:
+            return NotImplemented
+        params = OperationParams(ref=remote._ref, operation=operation, args=[operand])
+        return self._send(session, lambda server: server.operation(params))
+
+    def check_session(self, remote: RemoteObject) -> "_Session":
+        """The session of ``remote``; a ``TypeError`` if it has ended."""
+        session = self._session()
+        if self.ended or session is None:
+            raise TypeError(f"A remote object of '{remote._type}' belongs to a session that has ended.")
+        return session
+
+    def _session_of(self, remote: RemoteObject) -> "_Session":
+        """The session to ask about ``remote``; raises without a request if there is none to ask."""
+        session = self.check_session(remote)
+        if current_thread() is self._resources.thread:
+            # It would wait for its own thread.
+            raise RuntimeError(
+                f"A remote object of '{remote._type}' cannot ask the server on the event loop of its session."
+            )
+        return session
+
+    def _send(self, session: "_Session", request: Callable[[ServerEndpoint], Awaitable[RunKeywordResult]]) -> Any:
+        """Send ``request`` on the session's loop, wait for its result, and give its value."""
+        log_level = _robot_log_level()
+        call = session.submit(session.object_request(request, log_level))
+        try:
+            try:
+                result = call.result()
+            except BaseException:
+                # Also when the wait is interrupted, as by a timeout of Robot Framework: the request goes on, and the
+                # session releases the references of its result. On Windows, the timeout may only come once the
+                # result is there, which then nobody decodes.
+                if not call.cancel():
+                    session.release_unread(call)
+                raise
+        except JsonRpcResponseError as error:
+            raise _response_failure(error) from None
+        except (ConnectionError, concurrent.futures.CancelledError) as error:
+            if not session.lost:
+                raise
+            raise session.lost_error() from error
+        finally:
+            # The messages that the object logged on the server, while no keyword call writes them. Only in a thread
+            # whose messages Robot Framework takes; otherwise they wait for the next drain there.
+            if current_thread().name in LOGGING_THREADS:
+                session.client_endpoint.log_sink.drain()
+        if result.error is not None:
+            raise _object_failure(result.error)
+        try:
+            return session.value_format.decode(result.result, check=False)
+        except PickleNotAgreedError:
+            reason = "rpc_pickles is off" if not session.reads_pickles else "no pickles are agreed"
+            raise TypeError(f"The server sent the value as a pickle, but {reason}.") from None
+
+    def unread(self, texts: set[str]) -> None:
+        """Release the references of a result that the client did not decode in full, or not at all, once each."""
+        for text in texts:
+            self._release(text, 1)
+
     def _released(self, text: str, count: list[int]) -> None:
         """The callback of a remote object that Python collected, in whatever thread that happened."""
-        if count[0] == 0:
-            return
+        if count[0] != 0:
+            self._release(text, count[0])
+
+    def _release(self, text: str, count: int) -> None:
+        """Release ``count`` results of the reference ``text``, in whatever thread; a flush on the loop sends it."""
         with self._lock:
             loop = self._resources.loop
             if self.ended or loop is None:
                 return
-            self._pending[text] = self._pending.get(text, 0) + count[0]
+            self._pending[text] = self._pending.get(text, 0) + count
             if self._flush_scheduled:
                 return
             try:
@@ -391,6 +660,21 @@ class _RemoteObjects(References[RemoteObject]):
         # The connection may be gone; the server drops the objects of the session then.
         with contextlib.suppress(Exception):
             await endpoint.server.release_references(params)
+
+
+def _encode_operand(session: "_Session", value: object, label: str) -> AnyType:
+    """An argument of an object request in the value format of the session; one that may not travel fails here."""
+    try:
+        return session.value_format.encode(value)
+    except _ForeignRemoteObjectError as error:
+        raise TypeError(
+            f"Argument {label} holds a remote object of '{error.type_name}' that belongs to {error.belongs}."
+        ) from None
+    except ValueCannotTravelError as error:
+        raise TypeError(
+            f"Argument {label} of type '{error.type_name}' cannot be sent: it is not JSON, "
+            f"and {_without_pickles(session)}."
+        ) from None
 
 
 def _accepts_text(hint: Any) -> bool:
@@ -740,7 +1024,7 @@ class _Session:
 
         self._res = _SessionResources()
         # The remote objects of the session; they refer to the resources, never to the session.
-        self.references = _RemoteObjects(self._res)
+        self.references = _RemoteObjects(self._res, weakref.ref(self))
         self.initialized = Event()
         # Set once the worker has ended; from then on, the session runs no more calls. Shared with
         # the resources, so that ending the session stops waiting for a worker that has ended.
@@ -1075,9 +1359,39 @@ class _Session:
         # Releases that are pending go ahead of the request, whether or not their own flush has run yet.
         await self.references.flush()
         await self.client_endpoint.report_log_level(log_level)
-        return await self.client_endpoint.server.run_keyword(
-            RunKeywordParams(library_token=self.library_token, name=name, args=args, kwargs=named)
+        return await self._result_of(
+            self.client_endpoint.server.run_keyword(
+                RunKeywordParams(library_token=self.library_token, name=name, args=args, kwargs=named)
+            )
         )
+
+    async def object_request(
+        self, request: Callable[[ServerEndpoint], Awaitable[RunKeywordResult]], log_level: str | None
+    ) -> RunKeywordResult:
+        """Send a request about a remote object, after the pending releases, as a keyword call does."""
+        await self.references.flush()
+        await self.client_endpoint.report_log_level(log_level)
+        return await self._result_of(request(self.client_endpoint.server))
+
+    async def _result_of(self, request: Awaitable[RunKeywordResult]) -> RunKeywordResult:
+        """The result of ``request``. If the caller stops waiting for it, as on a timeout of Robot Framework, the
+        request goes on, and the references in its result are released when it arrives: the server counted them."""
+        call = asyncio.ensure_future(request)
+        try:
+            return await asyncio.shield(call)
+        except asyncio.CancelledError:
+            call.add_done_callback(self.release_unread)
+            raise
+
+    def release_unread(
+        self, call: "asyncio.Future[RunKeywordResult] | concurrent.futures.Future[RunKeywordResult]"
+    ) -> None:
+        """Release the references in the result of ``call``, which is done and which nobody decodes."""
+        if call.cancelled() or call.exception() is not None:
+            return
+        result = call.result().result
+        if result is not None:
+            self.references.unread(self.value_format.references_in(result))
 
 
 class SessionScope(Enum):

@@ -22,8 +22,8 @@ keyword declares for it, and on whether both sides read pickles.
   variable arrives as a plain dict.
 - **Typed values** travel as JSON in a form of their own: dataclasses, enums,
   named tuples, standard types such as `datetime`, `Decimal`, `bytes`, `UUID`
-  and `Path`, tuples, sets and dicts with keys other than strings, and classes
-  that [state their own form](#classes-with-a-form-of-their-own). A
+  and `Path`, tuples, sets, slices and dicts with keys other than strings, and
+  classes that [state their own form](#classes-with-a-form-of-their-own). A
   dataclass travels as an object with its fields, such as `{"x": 1, "y": 2}`,
   and a member of an enum as its name, such as `"RED"`. The
   [protocol](/robotframework-jsonrpcremote/reference/protocol/#values) lists
@@ -216,12 +216,40 @@ robot cart.robot
   `Shop` on its module search path.
 - Two remote objects for the same object are equal, and a copy of a remote
   object is the remote object itself.
-- The attributes and methods of the object stay on the server: `${cart.items}`
-  fails with a message that says so. The suite reads them through keywords,
-  as `Items In` does.
 - A remote object travels only back to its own session: it fails the call before
   anything is sent in a session that started later, as with `rpc_scope=TEST`
   in the next test, and in another import of `JsonRpcRemote`.
+
+### Attributes, methods and operations
+
+A suite uses a remote object as the object itself. The second test of
+`cart.robot` reads the attribute `owner`, calls the method `add`, asks for the
+truth value and the length of the cart, and loops over its items. Each of these
+asks the server, which does it with the object and answers:
+
+- An attribute, such as `${cart.owner}`, gives its current value, also when the
+  object has changed since the keyword returned it. A value that cannot travel
+  comes as another remote object, so `${attr.owner().name}` reads at any depth.
+- A method, such as `${cart.add('apples')}`, runs on the server with its
+  arguments, which may be remote objects, too.
+- `==`, `!=`, `<`, `<=`, `>`, `>=` and the truth value are those of the object:
+  `Should Be Equal    ${label}    OK` passes when the object compares equal to
+  `OK` on the server, and `IF    $cart` asks whether the cart is true there.
+- `len()`, `in`, `[]`, calling and iteration work when the object has them,
+  and only then. A `FOR` loop over a generator on the server asks for one item
+  at a time, so the generator runs only as far as the suite takes items. With
+  pickles, the iterator of a list comes at once, as a copy of its items.
+- An exception of the object fails the keyword with its type and text, such as
+  `ValueError: bad item`. An `AttributeError`, an `IndexError`, a `KeyError` and
+  a `TypeError` stay what they are, so `hasattr()`, `${seq}[9]` and iteration
+  by index work as with a local object.
+
+The description in the log, `str()` and `repr()` stay as the server sent them
+with the reference. A name that starts with `_` stays on the server. Each read
+is a request to the server, so a keyword that returns many values at once is
+faster than a loop that reads them one by one. A server started with
+`--no-object-access` refuses all of these, and its remote objects still travel
+back to its keywords.
 
 The files are in
 [`docs/examples/references`](https://github.com/imbus/robotframework-jsonrpcremote/tree/main/docs/examples/references)

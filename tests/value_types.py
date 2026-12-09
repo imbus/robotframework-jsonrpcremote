@@ -1,6 +1,7 @@
 """Types for the tests of the value format, in a module of their own, so that their names are ``value_types.*``."""
 
 import threading
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, IntEnum
@@ -63,14 +64,78 @@ class Widget:
 
 
 class Cart:
-    """An object that pickle cannot copy, since it holds a lock."""
+    """An object that pickle cannot copy, since it holds a lock; sized and iterable over its items."""
 
-    def __init__(self, *items: str) -> None:
+    def __init__(self, *items: str, name: str = "cart") -> None:
+        self.name = name
         self.lock = threading.Lock()
         self.items = list(items)
 
     def __repr__(self) -> str:
         return f"<Cart with {len(self.items)} items>"
+
+    def add_item(self, item: str) -> int:
+        """Adds ``item``; the number of items then."""
+        self._check()
+        self.items.append(item)
+        return len(self.items)
+
+    def merge(self, other: "Cart") -> int:
+        """Moves the items of ``other`` into this cart; the number of items then."""
+        self.items += other.items
+        other.items = []
+        return len(self.items)
+
+    def _check(self) -> None:
+        if len(self.items) >= 100:
+            raise ValueError("the cart is full")
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.items)
+
+
+class Label:
+    """An object that pickle cannot copy, equal to a label and to a text with the same text, hashed by its text."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.lock = threading.Lock()
+
+    def __repr__(self) -> str:
+        return f"Label({self.text!r})"
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, Label):
+            return other.text == self.text
+        if isinstance(other, str):
+            return other == self.text
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(self.text)
+
+
+class Unhashable:
+    """An object that pickle cannot copy and that has no hash."""
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+
+
+# The items that ``numbers`` produced, in order.
+PRODUCED: list[int] = []
+
+
+def numbers(count: int) -> Iterator[int]:
+    """A generator of the numbers from 1 to ``count`` that records each number that it produces in ``PRODUCED``."""
+    for number in range(1, count + 1):
+        PRODUCED.append(number)
+        yield number
 
 
 class BadRepr(Cart):

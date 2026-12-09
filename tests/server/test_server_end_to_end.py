@@ -20,19 +20,24 @@ from fake_server import wait_until
 
 from jsonrpcpeer import JsonRpcPeer, JsonRpcResponseError
 from robot_jsonrpcremote_protocol import (
+    CALL_METHOD_REQUEST,
     FINALIZE_LIBRARY_REQUEST,
+    GET_ATTRIBUTE_REQUEST,
     IMPORT_LIBRARY_REQUEST,
     INITIALIZE_REQUEST,
     INITIALIZED_NOTIFICATION,
     LOG_NOTIFICATION,
+    OPERATION_REQUEST,
     REF_KEY,
     RELEASE_REFERENCES_NOTIFICATION,
     RUN_KEYWORD_REQUEST,
     SET_LOG_LEVEL_NOTIFICATION,
     ArgumentKind,
+    CallMethodParams,
     ClientCapabilities,
     FinalizeLibraryParams,
     FinalizeLibraryResult,
+    GetAttributeParams,
     ImportLibraryParams,
     ImportLibraryResult,
     InitializedParams,
@@ -42,6 +47,7 @@ from robot_jsonrpcremote_protocol import (
     LibraryDefinition,
     LogLevel,
     LogParams,
+    OperationParams,
     ReleasedReference,
     ReleaseReferencesParams,
     RunKeywordErrorMode,
@@ -480,6 +486,14 @@ def references_server(library_directory: Path) -> Iterator[_Server]:
 
 
 @pytest.fixture(scope="module")
+def server_without_object_access(library_directory: Path) -> Iterator[_Server]:
+    with _running_server(
+        library_directory, "--no-object-access", "--pythonpath", str(_ATESTS_LIBRARIES), "ReferencesLib"
+    ) as running:
+        yield running
+
+
+@pytest.fixture(scope="module")
 def port(server: _Server) -> int:
     return server.port
 
@@ -536,6 +550,25 @@ class _Session:
         """Release ``references``, each for ``count`` results."""
         released = [ReleasedReference(ref=reference[REF_KEY], count=count) for reference in references]
         await self.peer.send_notification(RELEASE_REFERENCES_NOTIFICATION, ReleaseReferencesParams(references=released))
+
+    async def get_attribute(self, reference: dict[str, Any], name: str) -> RunKeywordResult:
+        return await self.peer.send_request_typed(
+            RunKeywordResult, GET_ATTRIBUTE_REQUEST, GetAttributeParams(ref=reference[REF_KEY], name=name)
+        )
+
+    async def call_method(self, reference: dict[str, Any], name: str, *args: Any, **kwargs: Any) -> RunKeywordResult:
+        return await self.peer.send_request_typed(
+            RunKeywordResult,
+            CALL_METHOD_REQUEST,
+            CallMethodParams(ref=reference[REF_KEY], name=name, args=list(args), kwargs=kwargs),
+        )
+
+    async def operation(self, reference: dict[str, Any], operation: str, *args: Any, **kwargs: Any) -> RunKeywordResult:
+        return await self.peer.send_request_typed(
+            RunKeywordResult,
+            OPERATION_REQUEST,
+            OperationParams(ref=reference[REF_KEY], operation=operation, args=list(args), kwargs=kwargs or None),
+        )
 
     def library_messages(self) -> list[str]:
         """The forwarded messages without Robot's own TRACE lines about arguments and return values."""
@@ -885,7 +918,7 @@ async def test_a_return_value_without_a_form_is_a_reference_for_a_client_without
     async with _session(port) as session:
         thing = await _result(session, "Make Thing")
 
-    assert set(thing) == {REF_KEY, "type", "repr"}
+    assert set(thing) == {REF_KEY, "type", "repr", "hash", "operations", "methods"}
     assert thing["type"] == "EndToEndLib.Thing"
 
 
@@ -895,7 +928,7 @@ async def test_a_return_value_without_a_form_is_a_reference_from_a_server_withou
     async with _session(server_without_pickles.port, pickle_protocol=pickle.HIGHEST_PROTOCOL) as session:
         thing = await _result(session, "Make Thing")
 
-    assert set(thing) == {REF_KEY, "type", "repr"}
+    assert set(thing) == {REF_KEY, "type", "repr", "hash", "operations", "methods"}
     assert thing["type"] == "EndToEndLib.Thing"
 
 
@@ -1516,7 +1549,7 @@ async def test_a_returned_object_comes_back_as_the_same_object(
         count = await _result(session, "Count Items", _ref(cart))
         same = await session.run_keyword("Same Cart", [_ref(cart)])
 
-    assert set(cart) == {REF_KEY, "type", "repr"}
+    assert set(cart) == {REF_KEY, "type", "repr", "hash", "operations", "methods"}
     assert cart["type"] == "references_types.Cart"
     assert cart["repr"] == "<Cart apple with 0 items>"
     assert count == 2
@@ -1644,3 +1677,267 @@ async def test_a_library_converter_gets_the_original_object(references_server: _
 
     assert from_cart == "apple (the cart itself)"
     assert from_name == "pear"
+
+
+# --- object requests ------------------------------------------------------------------------------------------------
+
+
+def _value(result: RunKeywordResult) -> Any:
+    """The value of the result of an object request that must not fail."""
+    assert result.error is None, result.error
+    return result.result
+
+
+async def test_get_attribute_reads_the_attribute(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart", "apple")
+        name = await session.get_attribute(cart, "name")
+
+    assert _value(name) == "apple"
+
+
+async def test_get_attribute_of_a_missing_name_is_an_attribute_error(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart", "apple")
+        missing = await session.get_attribute(cart, "missing")
+
+    assert missing.error is not None
+    assert missing.error.type == "AttributeError"
+    assert missing.error.message == "'Cart' object has no attribute 'missing'"
+
+
+async def test_call_method_calls_the_method_with_its_arguments(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart", "first")
+        other = await _result(session, "Open Cart", "second")
+        added = await session.call_method(cart, "add_item", "apple")
+        await _result(session, "Add Item", _ref(other), "pear")
+        # A reference among the arguments stands for its object.
+        merged = await session.call_method(cart, "merge", _ref(other))
+        count = await _result(session, "Count Items", _ref(cart))
+        left = await _result(session, "Count Items", _ref(other))
+
+    assert _value(added) == 1
+    assert _value(merged) == 2
+    assert (count, left) == (2, 0)
+
+
+async def test_operation_compares_and_gives_the_truth_value(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        label = await _result(session, "Open Label", "OK")
+        cart = await _result(session, "Open Cart")
+        equal = await session.operation(label, "eq", "OK")
+        unequal = await session.operation(label, "eq", "NO")
+        not_equal = await session.operation(label, "ne", "NO")
+        truth = await session.operation(cart, "bool")
+        length = await session.operation(cart, "len")
+
+    assert (_value(equal), _value(unequal), _value(not_equal)) == (True, False, True)
+    # An empty cart is false, as its length is 0.
+    assert (_value(truth), _value(length)) == (False, 0)
+
+
+async def test_operation_next_gives_one_item_and_ends_with_stop_iteration(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        numbers = await _result(session, "Numbers", 3)
+        first = await session.operation(numbers, "next")
+        produced = await _result(session, "Produced Items")
+        rest = [await session.operation(numbers, "next") for _ in range(2)]
+        end = await session.operation(numbers, "next")
+
+    assert _value(first) == 1
+    assert produced == [1]
+    assert [_value(item) for item in rest] == [2, 3]
+    assert end.error is not None
+    assert end.error.type == "StopIteration"
+
+
+async def test_an_object_in_a_result_is_a_reference_that_can_be_released(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart")
+        lock = _value(await session.get_attribute(cart, "lock"))
+        locked = await session.call_method(lock, "locked")
+        # The cart holds the lock twice; a result counts once, however often the reference occurs in it.
+        await session.call_method(cart, "add_item", _ref(lock))
+        await session.call_method(cart, "add_item", _ref(lock))
+        items = _value(await session.get_attribute(cart, "items"))
+        await session.release(lock, count=2)
+        error = await _error_of(session.call_method(lock, "locked"))
+
+    assert lock["type"] == "_thread.lock"
+    assert _value(locked) is False
+    assert [item[REF_KEY] for item in items] == [lock[REF_KEY], lock[REF_KEY]]
+    assert error.code == -32602
+
+
+async def test_an_exception_of_a_method_is_the_error_of_the_result(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart", "apple")
+        failed = await session.call_method(cart, "add_item", "bad item")
+        name = await session.get_attribute(cart, "name")
+
+    assert failed.error is not None
+    assert (failed.error.type, failed.error.message) == ("ValueError", "bad item")
+    assert failed.error.traceback is not None
+    assert "raise ValueError" in failed.error.traceback
+    # The session keeps working.
+    assert _value(name) == "apple"
+
+
+async def test_a_subclass_of_a_kept_error_goes_by_the_built_in_type(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        shelf = await _result(session, "Open Shelf")
+        missing = await session.get_attribute(shelf, "missing")
+        beyond = await session.operation(shelf, "getitem", 9)
+
+    assert missing.error is not None
+    assert (missing.error.type, missing.error.message) == (
+        "AttributeError",
+        "MissingItemError: the shelf has no missing",
+    )
+    assert beyond.error is not None
+    assert (beyond.error.type, beyond.error.message) == ("IndexError", "list index out of range")
+
+
+async def test_call_takes_named_arguments(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        greeter = await _result(session, "Open Greeter")
+        greeting = await session.operation(greeter, "call", "Ada", greeting="Hi")
+
+    assert _value(greeting) == "Hi, Ada"
+
+
+async def test_named_arguments_of_another_operation_are_refused(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        recorder = await _result(session, "Open Recorder")
+        error = await _error_of(session.operation(recorder, "eq", 1, other=2))
+        uses = await _result(session, "Uses Of", _ref(recorder))
+
+    assert error.code == -32602
+    assert error.message == "'eq' takes no named arguments; only 'call' does."
+    assert uses == []
+
+
+async def test_a_slice_travels_without_pickles(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart")
+        await _result(session, "Add Item", _ref(cart), "apple")
+        await _result(session, "Add Item", _ref(cart), "pear")
+        items = await session.operation(cart, "getitem", {"__type__": "slice", "value": [1, None, None]})
+
+    assert _value(items) == ["pear"]
+
+
+async def test_object_requests_run_in_the_runner_thread(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        before = await _result(session, "Thread Violations")
+        bound = await _result(session, "Open Thread Bound")
+        used = await session.call_method(bound, "use")
+        thread = await session.get_attribute(bound, "thread")
+        truth = await session.operation(bound, "bool")
+        violations = await _result(session, "Thread Violations")
+
+    assert _value(used) == "used"
+    assert isinstance(_value(thread), int)
+    assert _value(truth) is True
+    assert violations == before
+
+
+async def test_an_object_request_runs_after_the_call_before_it(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart", "old")
+        # The runner is busy while the renaming and then the read arrive.
+        waiting = asyncio.ensure_future(session.run_keyword("Wait A Moment", [0.5]))
+        await asyncio.sleep(0.1)
+        renaming = asyncio.ensure_future(session.run_keyword("Change Cart Name", [_ref(cart), "new"]))
+        await asyncio.sleep(0.1)
+        name = await session.get_attribute(cart, "name")
+        await waiting
+        await renaming
+
+    assert _value(name) == "new"
+
+
+@pytest.mark.parametrize(
+    ("request_name", "name"),
+    [
+        ("get_attribute", "__class__"),
+        ("get_attribute", "__dict__"),
+        ("get_attribute", "_uses"),
+        ("call_method", "__reduce__"),
+    ],
+    ids=["class", "dict", "private attribute", "private method"],
+)
+async def test_a_private_name_is_refused(references_server: _Server, request_name: str, name: str) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        recorder = await _result(session, "Open Recorder")
+        error = await _error_of(getattr(session, request_name)(recorder, name))
+        uses = await _result(session, "Uses Of", _ref(recorder))
+
+    assert error.code == -32602
+    assert error.message == f"'{name}' is no public name: object requests reach only names that do not start with '_'."
+    assert uses == []
+
+
+@pytest.mark.parametrize("request_name", ["get_attribute", "call_method", "operation"])
+async def test_an_unknown_reference_is_refused(references_server: _Server, request_name: str) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        error = await _error_of(getattr(session, request_name)({REF_KEY: "unknown"}, "eq"))
+
+    assert error.code == -32602
+    assert error.message == "Reference 'unknown' refers to no object that this session holds."
+
+
+async def test_an_unknown_operation_is_refused(references_server: _Server) -> None:
+    async with _session(references_server.port, library="ReferencesLib") as session:
+        recorder = await _result(session, "Open Recorder")
+        error = await _error_of(session.operation(recorder, "add", 1))
+        uses = await _result(session, "Uses Of", _ref(recorder))
+
+    assert error.code == -32602
+    assert error.message == "'add' is no operation of the protocol."
+    assert uses == []
+
+
+async def test_the_operations_of_the_server_are_those_of_the_protocol() -> None:
+    from robot_jsonrpcremote_protocol import OPERATIONS
+    from robot_jsonrpcremote_server._runner import OPERATIONS_OF_OBJECTS
+
+    assert tuple(OPERATIONS_OF_OBJECTS) == OPERATIONS
+
+
+@pytest.mark.parametrize(
+    ("request_name", "args", "method"),
+    [
+        ("get_attribute", ["name"], "robot/get_attribute"),
+        ("call_method", ["add_item", "apple"], "robot/call_method"),
+        ("operation", ["bool"], "robot/operation"),
+    ],
+    ids=["get_attribute", "call_method", "operation"],
+)
+async def test_object_requests_are_refused_with_no_object_access(
+    server_without_object_access: _Server, request_name: str, args: list[Any], method: str
+) -> None:
+    async with _session(server_without_object_access.port, library="ReferencesLib") as session:
+        recorder = await _result(session, "Open Recorder")
+        error = await _error_of(getattr(session, request_name)(recorder, *args))
+        unknown = await _error_of(getattr(session, request_name)({REF_KEY: "unknown"}, *args))
+        uses = await _result(session, "Uses Of", _ref(recorder))
+
+    assert error.code == -32601
+    assert error.message == f"This server does not answer `{method}`: it was started with --no-object-access."
+    # Refused before the reference is resolved.
+    assert (unknown.code, unknown.message) == (error.code, error.message)
+    assert uses == []
+
+
+async def test_references_stay_usable_with_no_object_access(server_without_object_access: _Server) -> None:
+    async with _session(server_without_object_access.port, library="ReferencesLib") as session:
+        cart = await _result(session, "Open Cart", "apple")
+        await _result(session, "Add Item", _ref(cart), "pear")
+        count = await _result(session, "Count Items", _ref(cart))
+        same = await session.run_keyword("Same Cart", [_ref(cart)])
+
+    assert cart["type"] == "references_types.Cart"
+    assert count == 1
+    assert same.error is None

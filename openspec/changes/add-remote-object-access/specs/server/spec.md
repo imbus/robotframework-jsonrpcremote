@@ -2,7 +2,7 @@
 
 ### Requirement: The server answers object requests in the runner thread
 
-The server SHALL answer `robot/get_attribute`, `robot/call_method` and `robot/operation` in the thread in which it runs the keywords, in order with the keyword calls and releases of the session that arrived before them, and SHALL report an exception of the object as the `error` of the result, with its type and message.
+The server SHALL answer `robot/get_attribute`, `robot/call_method` and `robot/operation` in the thread in which it runs the keywords, in order with the keyword calls and releases of the session that arrived before them, and SHALL report an exception of the object as the `error` of the result, with its type, message and traceback.
 
 #### Scenario: A thread-bound object
 
@@ -17,7 +17,7 @@ The server SHALL answer `robot/get_attribute`, `robot/call_method` and `robot/op
 
 ### Requirement: Object requests reach only public names of objects that the session holds
 
-The server SHALL answer an object request with the code `-32602`, without touching the object, when its reference is not one that the session holds, when `robot/get_attribute` or `robot/call_method` names an attribute that starts with `_`, or when `robot/operation` names an operation that the protocol does not list.
+The server SHALL answer an object request with the code `-32602`, without touching the object, when its reference is not one that the session holds, when `robot/get_attribute` or `robot/call_method` names an attribute that starts with `_`, when `robot/operation` names an operation that the protocol does not list, or when it gives named arguments to another operation than `call`.
 
 #### Scenario: A private name
 
@@ -33,6 +33,11 @@ The server SHALL answer an object request with the code `-32602`, without touchi
 
 - **WHEN** a client sends `robot/operation` with the operation `add`
 - **THEN** the response is a JSON-RPC error with the code `-32602` whose message names `add`
+
+#### Scenario: Named arguments of another operation than call
+
+- **WHEN** a client sends `robot/operation` with `eq` and named arguments
+- **THEN** the response is a JSON-RPC error with the code `-32602`
 
 ### Requirement: `--no-object-access` and `ROBOT_JSONRPC_OBJECT_ACCESS` turn object requests off
 

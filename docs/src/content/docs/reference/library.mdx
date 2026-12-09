@@ -93,14 +93,71 @@ and also inside lists, dicts and other values.
   that says whether it belongs to a session that has ended, as with
   `rpc_scope=TEST` in the next test or after a reconnect, or to another import
   of `JsonRpcRemote`.
-- Its attributes and methods stay on the server: `${cart.items}` fails with a
-  message that says so. A suite reads them through keywords of the library.
-- A remote object is always true.
+
+A remote object is used as the object itself, with the attributes and methods
+of the object on the server:
+
+- **Attributes:** `${cart.name}` asks the server, which reads the attribute
+  and answers with its value. Each read asks again and gives the current value,
+  so an object that changes, such as an element of a user interface, shows how
+  it is now. A value that cannot travel comes as a remote object, so
+  `${attr.owner().name}` reads at any depth.
+- **Methods:** the server names the public methods of the class of the object.
+  `${cart.add_item('apple')}` calls the method on the server with one request;
+  its arguments travel as those of a keyword, remote objects included, and it
+  gives what the method returned. The client logs each call at `DEBUG` with the
+  class and the name of the method, without the arguments, which may hold
+  secrets.
+- **Comparisons and truth value:** `==`, `!=`, `<`, `<=`, `>` and `>=` with a
+  remote object, and its truth value, as in `IF    ${el}`, are those of the
+  object on the server: `Should Be Equal    ${label}    OK` passes when the
+  object compares equal to `OK` there. Two remote objects for the same object
+  are equal without a request, and a remote object of another session is never
+  equal to one of this session.
+- **Operations:** a remote object has `len()`, `in`, `[]`, iteration and
+  calling exactly when its object has them, so `isinstance()` checks and Robot
+  Framework see the same kind of object as with a local library. `FOR    ${child}    IN    @{el.children()}`
+  iterates on the server: each item of a generator, or of another iterator that
+  pickle cannot copy, is one request, so a generator runs only as far as the
+  suite takes items. With pickles, the iterator of a list or another iterator
+  that pickle copies comes at once, as a copy with its items. Calling takes
+  named arguments, too, and `${seq}[1:3]` slices on the server, also without
+  pickles.
+- **What stays local:** `str()` and `repr()` give the description that came
+  with the reference, of the object as it was then. `hash()` gives the hash of
+  the object on the server, so that remote objects that the server finds equal
+  have equal hashes; a remote object of an object without a hash has none. A
+  name that starts with `_` fails without a request.
+- **Exceptions:** an `AttributeError`, an `IndexError`, a `KeyError`, a
+  `TypeError` and the end of an iterator arrive as such, also for an exception
+  of a subclass of them, with the traceback of the server as a note that Robot
+  Framework logs with the traceback. So `hasattr($cart, 'missing')`, iteration,
+  `${seq}[9]` and Robot Framework's conversions work as with a local object. Any
+  other exception fails with a message that names its type and its text, such
+  as `ValueError: bad item`.
+- **Methods do not travel:** a method of a remote object, such as
+  `${cart.add_item}`, fails as an argument of a keyword; the keyword takes the
+  remote object, or what the method returned.
+- **Comparisons with values that cannot travel:** `==` and `!=` with a value
+  that cannot be sent to the server, such as a function without pickles,
+  compare by identity, as Python does when a comparison does not apply.
+- **Sessions:** a remote object of a session that has ended fails each of these
+  with a `TypeError` that says so, without asking, also when the suite only gets
+  one of its methods.
+
+Each attribute read, method call and operation is one request to the server, in
+the order of the keyword calls of the session. A loop that reads many attributes
+is therefore slower than a keyword that returns the values at once. A server
+started with `--no-object-access` refuses these requests; remote objects then
+still travel back to its keywords.
 
 The server keeps the object as long as the suite can reach a remote object for
 it. When Python collects the last remote object for a reference, the client tells
 the server right away, and at the latest before its next keyword call, and the
-server drops the object. When the session ends, the server drops whatever is
+server drops the object. A return value that fails on the client, for example
+because it holds a value of a class that the client cannot import, and the
+result of an attribute, a method or an operation whose wait a timeout of Robot
+Framework interrupted, release their remote objects when they arrive. When the session ends, the server drops whatever is
 left. So when the server drops an object depends on how long the suite holds its
 remote object:
 
