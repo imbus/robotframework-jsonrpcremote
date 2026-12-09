@@ -466,8 +466,9 @@ def test_a_remote_object_from_before_a_reconnect_belongs_to_an_ended_session(
 def test_reconnect_warning_for_a_global_library_says_its_state_is_kept(
     server: FakeServer, connect: Callable[..., JsonRpcRemote], caplog: pytest.LogCaptureFixture
 ) -> None:
-    # A server that the client did not start keeps one instance of a GLOBAL library for all its clients.
+    # A server that runs all sessions in one execution keeps one instance of a GLOBAL library for all its clients.
     server.library_scope = "GLOBAL"
+    server.shared_execution = True
     remote = connect(rpc_connect_retry_timeout=10, rpc_connect_retry_interval=0.1)
     lost = _session(remote)
     server.close_connections()
@@ -483,6 +484,26 @@ def test_reconnect_warning_for_a_global_library_says_its_state_is_kept(
         "so its server-side state is kept unless the server restarted."
     ), message
     assert "was reset" not in message
+
+
+@pytest.mark.parametrize("server", ["tcp", "pipe"], indirect=True)
+def test_reconnect_warning_for_a_global_library_on_a_server_without_shared_execution_says_reset(
+    server: FakeServer, connect: Callable[..., JsonRpcRemote], caplog: pytest.LogCaptureFixture
+) -> None:
+    # A server that runs each session apart has a new instance of a GLOBAL library in the new session.
+    server.library_scope = "GLOBAL"
+    remote = connect(rpc_connect_retry_timeout=10, rpc_connect_retry_interval=0.1)
+    lost = _session(remote)
+    server.close_connections()
+    wait_until(lambda: lost.lost)
+    caplog.set_level(logging.WARNING, logger="RobotFramework")
+
+    assert _call(remote, "again") == "echo: again"
+
+    [(level, message)] = _robot_log(caplog)
+    assert level == logging.WARNING
+    assert message.endswith("; the remote library was imported again, so its server-side state was reset."), message
+    assert "is kept" not in message
 
 
 def test_reconnect_warning_counts_the_failed_attempts(

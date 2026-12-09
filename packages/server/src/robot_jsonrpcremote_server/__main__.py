@@ -4,19 +4,16 @@ import contextlib
 import logging
 import os
 import threading
-from typing import Any, Awaitable, Callable, Literal, Sequence, assert_never
+from typing import Any, Awaitable, Callable, Sequence, assert_never, cast
 
 from jsonrpcpeer import JsonRpcPeer, open_pipe_connection, open_stdio_connection, pipe_address, start_pipe_server
 
 from .__version__ import __version__
 from ._endpoint import RobotServerEndpoint, end_connection
 from ._runner import RobotRemoteContext
+from ._sessions import SessionLink, serve_sessions
+from ._settings import DEFAULT_PORT, MODES, Mode, ServerSettings
 from ._signals import patch_robot_signal_handling
-
-DEFAULT_PORT = 8271
-
-# The values of --mode.
-_MODES = ("tcp", "stdio", "pipe", "pipe-server")
 
 logger = logging.getLogger("robot_jsonrpcremote_server")
 
@@ -37,6 +34,10 @@ _clients: dict["asyncio.Task[Any]", tuple[JsonRpcPeer, RobotServerEndpoint]] = {
 # How long a stopping server waits for the requests in progress, for all clients together.
 _STOP_GRACE_PERIOD = 5.0
 
+# The level of the messages about starting and stopping: a session process logs them at DEBUG, since its main process
+# logs the start and the end of each session.
+_lifecycle_level = logging.INFO
+
 
 def _parse_addresses(value: str | None) -> list[str] | None:
     if not value:
@@ -47,8 +48,8 @@ def _parse_addresses(value: str | None) -> list[str] | None:
 
 def _mode(value: str) -> str:
     """The type of --mode: argparse checks its choices only on the command line, but calls this for the default, too."""
-    if value not in _MODES:
-        raise argparse.ArgumentTypeError(f"invalid choice: {value!r} (choose from {', '.join(_MODES)})")
+    if value not in MODES:
+        raise argparse.ArgumentTypeError(f"invalid choice: {value!r} (choose from {', '.join(MODES)})")
     return value
 
 
@@ -95,16 +96,17 @@ class _PipeOption(argparse.Action):
         namespace.pipe_name = values
 
 
-def configure_logging(verbose: bool) -> None:
+def configure_logging(verbose: bool, prefix: str = "") -> None:
+    """Print the server's log to stderr; ``prefix`` starts each line, such as the number of a session."""
     level = logging.DEBUG if verbose else logging.INFO
     root = logging.getLogger()
     if root.handlers:
         root.setLevel(level)
     else:
         if verbose:
-            logging.basicConfig(level=level, format="%(asctime)s [%(levelname)s] %(message)s")
+            logging.basicConfig(level=level, format=f"%(asctime)s {prefix}[%(levelname)s] %(message)s")
         else:
-            logging.basicConfig(level=level, format="[%(levelname)s] %(message)s")
+            logging.basicConfig(level=level, format=f"{prefix}[%(levelname)s] %(message)s")
         # Robot sets the root logger to the log level of the client whose command runs, so that a
         # library's messages reach that client. What the server prints does not depend on it.
         root.handlers[0].setLevel(level)
@@ -144,6 +146,7 @@ async def handle_client(
     send_tracebacks: bool,
     pickles: bool = True,
     object_access: bool = True,
+    shared_execution: bool = False,
 ) -> None:
     addr = writer.get_extra_info("peername")
     logger.debug("Client connected from %s", addr)
@@ -155,6 +158,7 @@ async def handle_client(
         verbose=verbose,
         pickles=pickles,
         object_access=object_access,
+        shared_execution=shared_execution,
     )
     peer.attach_endpoint(endpoint)
     task = asyncio.current_task()
@@ -203,8 +207,17 @@ async def run_tcp_server(
     object_access: bool = True,
 ) -> None:
     def client_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> Awaitable[None]:
+        # The sessions of all clients run in the one Robot Framework execution of this process.
         return handle_client(
-            remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access
+            remote_context,
+            reader,
+            writer,
+            verbose,
+            libraries,
+            send_tracebacks,
+            pickles,
+            object_access,
+            shared_execution=True,
         )
 
     server = await asyncio.start_server(client_handler, addresses, port)
@@ -223,8 +236,17 @@ async def run_pipe_server(
     object_access: bool = True,
 ) -> None:
     def client_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> Awaitable[None]:
+        # The sessions of all clients run in the one Robot Framework execution of this process.
         return handle_client(
-            remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access
+            remote_context,
+            reader,
+            writer,
+            verbose,
+            libraries,
+            send_tracebacks,
+            pickles,
+            object_access,
+            shared_execution=True,
         )
 
     server = await start_pipe_server(client_handler, pipe_name)
@@ -283,7 +305,8 @@ async def run_pipe_client(
     object_access: bool = True,
 ) -> None:
     reader, writer = await open_pipe_connection(pipe_name)
-    logger.info("Robot JSON-RPC Remote Server serving the client of the pipe %s", pipe_address(pipe_name))
+    serving = "Robot JSON-RPC Remote Server serving the client of the pipe %s"
+    logger.log(_lifecycle_level, serving, pipe_address(pipe_name))
     await _serve_single_client(
         remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access
     )
@@ -335,7 +358,7 @@ async def _serve_single_client(
 
 async def run_server_async(
     remote_context: RobotRemoteContext,
-    mode: Literal["tcp", "stdio", "pipe", "pipe-server"],
+    mode: Mode,
     addresses: Sequence[str],
     port: int,
     pipe_name: str,
@@ -368,7 +391,7 @@ async def run_server_async(
 
 def run_server(
     remote_context: RobotRemoteContext,
-    mode: Literal["tcp", "stdio", "pipe", "pipe-server"],
+    mode: Mode,
     addresses: Sequence[str],
     port: int,
     pipe_name: str,
@@ -443,6 +466,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Let clients read the attributes of the objects that stay on the server, call their methods and apply "
         "operations to them (default: on, or ROBOT_JSONRPC_OBJECT_ACCESS)",
     )
+    parser.add_argument(
+        "--session-processes",
+        action=_TruthOption,
+        variable="ROBOT_JSONRPC_SESSION_PROCESSES",
+        default=os.environ.get("ROBOT_JSONRPC_SESSION_PROCESSES", True),
+        help="In tcp and pipe-server mode, run the session of each client connection in a process of its own, with "
+        "a Robot Framework execution of its own; off, all sessions share one execution "
+        "(default: on, or ROBOT_JSONRPC_SESSION_PROCESSES)",
+    )
 
     mode_group = parser.add_argument_group("server mode")
 
@@ -450,7 +482,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     mode_group.add_argument(
         "--mode",
         type=_mode,
-        choices=_MODES,
+        choices=MODES,
         default=default_mode,
         help="Server mode: listen on a TCP port, serve one client over stdin/stdout, serve the client "
         f"whose pipe it connects to, or listen on a pipe (default: {default_mode} or ROBOT_JSONRPC_MODE)",
@@ -556,28 +588,57 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def parse_settings(argv: Sequence[str] | None = None) -> ServerSettings:
+    """The settings of the command line ``argv`` (default: ``sys.argv[1:]``), with defaults from the environment."""
+    args = build_arg_parser().parse_args(argv)
+    env_addresses = _parse_addresses(os.environ.get("ROBOT_JSONRPC_BIND"))
+    return ServerSettings(
+        mode=cast(Mode, args.mode),
+        addresses=tuple(args.addresses or env_addresses or ["127.0.0.1"]),
+        port=args.port,
+        pipe_name=args.pipe_name,
+        libraries=tuple(args.libraries),
+        pythonpath=tuple(args.pythonpath or ()),
+        variables=tuple(args.variable or ()),
+        variablefiles=tuple(args.variablefile or ()),
+        outputdir=args.outputdir,
+        verbose=args.verbose,
+        send_tracebacks=args.send_tracebacks,
+        pickles=args.pickles,
+        object_access=args.object_access,
+        session_processes=args.session_processes,
+    )
+
+
 def run() -> None:
-    parser = build_arg_parser()
-    args = parser.parse_args()
-    configure_logging(args.verbose)
+    serve(parse_settings())
+
+
+def serve(settings: ServerSettings, session: SessionLink | None = None) -> None:
+    """Run the server with ``settings`` until it stops; with ``session``, as the session process of a main process."""
+    global _lifecycle_level
+    if session is not None:
+        _lifecycle_level = logging.DEBUG
+    configure_logging(settings.verbose, f"[session {session.number}] " if session is not None else "")
     logger.debug("Verbose mode is enabled.")
 
-    env_addresses = _parse_addresses(os.environ.get("ROBOT_JSONRPC_BIND"))
-    addresses = args.addresses or env_addresses or ["127.0.0.1"]
-
-    if args.mode == "tcp":
-        logger.info("Server will start on %s:%s", ",".join(addresses), args.port)
+    if settings.mode == "tcp":
+        logger.info("Server will start on %s:%s", ",".join(settings.addresses), settings.port)
     else:
-        logger.info("Server will start in %s mode.", args.mode)
+        logger.log(_lifecycle_level, "Server will start in %s mode.", settings.mode)
 
-    logger.debug("Libraries to serve: %s", args.libraries)
-    logger.debug("Python path additions: %s", args.pythonpath)
+    logger.debug("Libraries to serve: %s", list(settings.libraries))
+    logger.debug("Python path additions: %s", list(settings.pythonpath) or None)
+
+    if settings.session_processes and settings.mode in ("tcp", "pipe-server"):
+        serve_sessions(settings)
+        return
 
     remote_context = RobotRemoteContext(
-        variables=args.variable or (),
-        variablefiles=args.variablefile or (),
-        pythonpath=args.pythonpath or (),
-        outputdir=args.outputdir,
+        variables=settings.variables,
+        variablefiles=settings.variablefiles,
+        pythonpath=settings.pythonpath,
+        outputdir=settings.outputdir,
         # No output files: Robot Framework writes none with output, report and log set to None.
         output=None,
         report=None,
@@ -588,15 +649,15 @@ def run() -> None:
         target=run_server,
         args=(
             remote_context,
-            args.mode,
-            addresses,
-            args.port,
-            args.pipe_name,
-            args.libraries,
-            args.verbose,
-            args.send_tracebacks,
-            args.pickles,
-            args.object_access,
+            settings.mode,
+            settings.addresses,
+            settings.port,
+            settings.pipe_name,
+            settings.libraries,
+            settings.verbose,
+            settings.send_tracebacks,
+            settings.pickles,
+            settings.object_access,
         ),
         name="RobotJsonRpcRemoteServerThread",
     )
@@ -613,7 +674,11 @@ def run() -> None:
             logger.debug("Details of the failed start:", exc_info=_server_start_error)
         raise SystemExit(1)
 
-    logger.info("Server is up and running. Press Ctrl+C to stop.")
+    logger.log(_lifecycle_level, "Server is up and running. Press Ctrl+C to stop.")
+
+    if session is not None:
+        # The main process asks for the stop over this channel; its end means that the main process is gone.
+        session.watch(remote_context.stop)
 
     # Let SIGINT/SIGTERM stop the embedded Robot runner gracefully instead of Robot's
     # noisy "Second signal will force exit." abort. The hook loop ends normally and the
@@ -629,11 +694,11 @@ def run() -> None:
     finally:
         stop_server()
 
-    logger.info("Server is stopping...")
+    logger.log(_lifecycle_level, "Server is stopping...")
     _server_stop_event.wait(5)
     server_thread.join(5)
 
-    logger.info("Server has stopped.")
+    logger.log(_lifecycle_level, "Server has stopped.")
 
 
 if __name__ == "__main__":

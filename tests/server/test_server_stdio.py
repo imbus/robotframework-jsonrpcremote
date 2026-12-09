@@ -106,6 +106,40 @@ async def test_stdio_server_initializes_and_stops_runner_on_eof(
     assert server_main._server_stop_event.is_set()
 
 
+async def test_a_stdio_server_states_no_shared_execution(
+    loopback_pair: tuple[
+        tuple[asyncio.StreamReader, asyncio.StreamWriter], tuple[asyncio.StreamReader, asyncio.StreamWriter]
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A server in stdio mode serves one session: nothing that it holds outlives that session.
+    (server_streams, (client_reader, client_writer)) = loopback_pair
+
+    async def fake_streams() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        return server_streams
+
+    monkeypatch.setattr(server_main, "open_stdio_connection", fake_streams)
+    server_main._server_started_event.clear()
+    server_main._server_stop_event.clear()
+    remote_context = RobotRemoteContext()
+    task = asyncio.ensure_future(
+        server_main.run_stdio_server(remote_context, verbose=False, libraries=None, send_tracebacks=False)
+    )
+    client = JsonRpcPeer(client_reader, client_writer)
+    client.start()
+    try:
+        result = await asyncio.wait_for(
+            client.send_request_typed(InitializeResult, INITIALIZE_REQUEST, InitializeParams()), 2
+        )
+    finally:
+        await client.stop()
+        client_writer.close()
+        await asyncio.wait_for(task, 2)
+
+    assert result.capabilities is not None
+    assert result.capabilities.shared_execution is None
+
+
 async def test_stdio_server_releases_the_peer_of_a_closed_connection(
     loopback_pair: tuple[
         tuple[asyncio.StreamReader, asyncio.StreamWriter], tuple[asyncio.StreamReader, asyncio.StreamWriter]

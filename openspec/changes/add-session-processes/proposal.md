@@ -20,7 +20,7 @@ The change `mirror-client-scopes` depends on this change: one Robot Framework co
 Assumptions recorded for review:
 
 - Starting a session process takes about 0.13 s until the first keyword returns on Linux and about 0.9 s on a Windows 11 VM, almost all of it `import robot`; relaying costs about 10–40 µs per keyword call on Linux and about 400 µs on that VM. Measured with a spike, see design.md. The maintainer decided that the time until the first keyword does not matter.
-- Python's `multiprocessing` with the start method `spawn` works with the server started as `python -m robot_jsonrpcremote_server` and as the console script `robot-jsonrpcremote-server`, also on Windows. Not yet tried with the console script; task 2.1 checks it.
+- Python's `multiprocessing` with the start method `spawn` works with the server started as `python -m robot_jsonrpcremote_server` and as the console script `robot-jsonrpcremote-server`, on Linux and on Windows; checked in task 2.2, see design.md.
 
 Out of scope: pre-started session processes; a limit on the number of session processes; ending a hanging keyword by ending its session process (keyword timeouts and cancellation, planned separately); several libraries over one connection; servers in other languages.
 

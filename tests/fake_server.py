@@ -153,6 +153,8 @@ class FakeServer:
         self.library_scope: str | None = None
         # The pickle protocol in the default answer to `initialize`; `None` states that the server reads no pickles.
         self.pickle_protocol: int | None = pickle.HIGHEST_PROTOCOL
+        # Whether the default answer to `initialize` states that the sessions share one Robot Framework execution.
+        self.shared_execution: bool | None = None
         self.connections: list[FakeConnection] = []
         # The method of each request and of each ``robot/set_log_level`` and ``robot/release_references``
         # notification, in the order in which they arrived.
@@ -304,7 +306,9 @@ class FakeServer:
     def _default_answer(self, method: str, params: Any) -> Any:
         if method == INITIALIZE_REQUEST:
             return InitializeResult(
-                capabilities=ServerCapabilities(support_exit=True, pickle_protocol=self.pickle_protocol),
+                capabilities=ServerCapabilities(
+                    support_exit=True, pickle_protocol=self.pickle_protocol, shared_execution=self.shared_execution
+                ),
                 server_info=ServerInfo(name="FakeServer", version="0"),
             )
         if method == IMPORT_LIBRARY_REQUEST:

@@ -156,6 +156,9 @@ class ServerCapabilities:
     libraries: list[str] | None = None
     # The highest pickle protocol that the server reads; without it, the server reads no pickles.
     pickle_protocol: int | None = None
+    # True if the server runs the sessions of several clients in one Robot Framework execution, so that a GLOBAL
+    # library and the state of a library module outlive a session; without it, each session runs apart.
+    shared_execution: bool | None = None
 
 
 @dataclass

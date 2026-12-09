@@ -39,6 +39,10 @@ welcome as
   Framework itself imports and runs it, including its argument conversion.
 - Serves several libraries, to several clients at the same time; see
   [Several libraries on one server](/robotframework-jsonrpcremote/guides/several-libraries/).
+- Runs the session of each client connection in a process of its own, so that
+  clients do not wait for each other and share no library instance or state;
+  `--no-session-processes` runs all sessions in one Robot Framework execution;
+  see [Sessions in processes of their own](/robotframework-jsonrpcremote/reference/server/#sessions-in-processes-of-their-own).
 - Listens on a TCP port or on a pipe, or serves the client that started it over
   a pipe or over its stdin and stdout; see the
   [server options](/robotframework-jsonrpcremote/reference/server/).
@@ -109,8 +113,6 @@ welcome as
 - **More transports:** WebSockets and Streamable HTTP, and encryption with TLS.
 - **Servers in other languages:** more example servers in other languages,
   such as Rust, Java and .NET.
-- **A Robot Framework process per session** on the server, so that sessions run
-  apart from each other.
 - **Keyword timeouts and cancellation**, including the test and keyword
   timeouts of Robot Framework.
 - **Access control** for the server and protection of the values that travel

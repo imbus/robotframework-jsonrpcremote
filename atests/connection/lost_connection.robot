@@ -31,7 +31,7 @@ Keyword Running When The Connection Is Lost Fails And Is Not Sent Again
     Run Keyword And Expect Error    *lost while running keyword 'Exit Server'*    Exit Server    ${RECORD}
     ${record}=    Get File    ${TEMPDIR}${/}${RECORD}
     Length Should Be    ${record.splitlines()}    1
-    # Collects the exit code of the server process that ended itself.
+    # Stops the server, whose session process ended itself, and collects its exit code.
     [Teardown]    Stop Jsonrpc Server
 
 New Session Works After The Server Is Back

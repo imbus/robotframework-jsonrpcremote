@@ -479,9 +479,21 @@ def server_without_pickles(library_directory: Path) -> Iterator[_Server]:
 
 @pytest.fixture(scope="module")
 def references_server(library_directory: Path) -> Iterator[_Server]:
+    # One execution for all sessions: some tests watch from one session what the server does with another.
     with _running_server(
-        library_directory, "--pythonpath", str(_ATESTS_LIBRARIES), "ReferencesLib", "SharedLib"
+        library_directory,
+        "--no-session-processes",
+        "--pythonpath",
+        str(_ATESTS_LIBRARIES),
+        "ReferencesLib",
+        "SharedLib",
     ) as running:
+        yield running
+
+
+@pytest.fixture(scope="module")
+def server_with_one_execution(library_directory: Path) -> Iterator[_Server]:
+    with _running_server(library_directory, "--no-session-processes", "EndToEndLib") as running:
         yield running
 
 
@@ -603,6 +615,14 @@ async def _error_of(call: Awaitable[Any]) -> JsonRpcResponseError:
     with pytest.raises(JsonRpcResponseError) as exc_info:
         await call
     return exc_info.value
+
+
+async def test_a_tcp_server_with_one_execution_states_shared_execution(server_with_one_execution: _Server) -> None:
+    async with _connection(server_with_one_execution.port) as session:
+        result = await session.initialize()
+
+    assert result.capabilities is not None
+    assert result.capabilities.shared_execution is True
 
 
 async def test_client_at_debug_gets_the_debug_message_and_not_the_trace_message(port: int) -> None:
@@ -1506,7 +1526,9 @@ async def test_initialize_reports_what_the_server_serves(server_with_two_librari
         result = await session.initialize()
 
     assert result.capabilities == ServerCapabilities(
-        support_exit=True, libraries=["SecondLib", "EndToEndLib"], pickle_protocol=pickle.HIGHEST_PROTOCOL
+        support_exit=True,
+        libraries=["SecondLib", "EndToEndLib"],
+        pickle_protocol=pickle.HIGHEST_PROTOCOL,
     )
     assert result.server_info == ServerInfo(name="RobotJsonRpcRemoteServer", version=__version__)
 

@@ -271,6 +271,11 @@ on which the client imports one library:
     server reads; without it, the server reads no pickles. The reference server
     states the highest protocol of its Python, unless it was started with
     `--no-pickles`.
+  - `shared_execution`: boolean (optional): `true` if the server runs the
+    sessions of several clients in one Robot Framework execution, so that the
+    instance of a `GLOBAL` library and the state of a library module outlive a
+    session. A server without it, or with `false`, runs each session apart. The
+    client words its warning after a reconnect by it.
 
 ### Library import
 

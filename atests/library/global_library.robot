@@ -1,8 +1,9 @@
 *** Settings ***
-Documentation     A library with the scope GLOBAL has one instance on the server, which all clients share for
-...               the lifetime of the server process; finalizing it for one client leaves it and its listener
-...               to the others, and the warning after a reconnect says that its state is kept unless the
-...               server restarted. Each test starts a server of its own on port 8287 and removes the events
+Documentation     On a server that runs all sessions in one Robot Framework execution, with
+...               --no-session-processes, a library with the scope GLOBAL has one instance, which all clients
+...               share for the lifetime of the server process; finalizing it for one client leaves it and its
+...               listener to the others, and the warning after a reconnect says that its state is kept unless
+...               the server restarted. Each test starts a server of its own on port 8287 and removes the events
 ...               file of the listener first, so no test depends on another. Sessions one after the other run
 ...               as nested runs of atests/_nested/counters.robot: each is a client of its own, whose session ends
 ...               with its run.
@@ -75,3 +76,4 @@ A Reconnect To A Global Library Over TCP Says Its State Is Kept Unless The Serve
 Start A Server Of Its Own
     Remove File    ${EVENTS_FILE}
     Start Jsonrpc Server    GlobalCounterLib SuiteCounterLib TestCounterLib    port=${PORT}    pythonpath=${LIBRARIES}
+    ...    session_processes=${False}

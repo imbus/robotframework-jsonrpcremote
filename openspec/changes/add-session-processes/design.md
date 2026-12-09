@@ -64,7 +64,13 @@ The main process starts a session process with `multiprocessing.get_context("spa
 
 Session processes are not daemonic: `multiprocessing` terminates daemonic children at exit, which would skip the graceful stop, and a daemonic process may not start processes of its own, which a library keyword may need. `Process.start()` blocks while it spawns, so the main process calls it in a worker thread and keeps relaying for the other sessions meanwhile.
 
-`spawn` imports the main module of the parent in the child as `__mp_main__`. With `python -m robot_jsonrpcremote_server`, that is `robot_jsonrpcremote_server.__main__`, whose `run()` is guarded by `if __name__ == "__main__"`. The console script `robot-jsonrpcremote-server` is checked on Linux and Windows in task 2.1.
+`spawn` prepares the main module of the parent in the child. Checked in task 2.2 on Linux and on the Windows VM, with a session process started from each way to start the server:
+
+- `python -m robot_jsonrpcremote_server`: the main module is `robot_jsonrpcremote_server.__main__` by name, which `spawn` does not import in the child at all. So nothing that the child unpickles may live in `__main__.py`: a class defined there would be `__main__.ServerSettings`, which the child cannot find. The settings therefore live in a module of their own, `_settings.py`, and the target of a session process in `_sessions.py`, which imports `serve()` from `__main__.py` only when it runs in the child.
+- The console script on Linux, a script guarded by `if __name__ == "__main__"`, which the child runs as `__mp_main__` without calling `run()`.
+- The console script on Windows, an `.exe` with `__main__.py` inside, whose main module is `__main__` by name, which `spawn` does not import either.
+
+All three start the session process, which serves its client and exits with exit code 0.
 
 ### 4. The session process is the server in `pipe` mode
 
@@ -82,6 +88,8 @@ Why not ending the session's input: the peer closes its writer at the end of its
 
 Ctrl+C in a terminal reaches the main process and the session processes alike, on POSIX through the process group and on Windows through the console. A session process ignores SIGINT from its first statement on, until Robot Framework installs its handler, which the server's patch turns into `RobotRemoteContext.stop()`. Both ways lead to the same stop.
 
+Once its session has ended, a session process ends as any Python process does, after the threads that are no daemons. A thread that a library started and left running would keep it alive with nothing left to do, and the main process would wait for it at its own end. So the session process starts a daemon thread when its execution has ended, which ends the process after 5 seconds, with a warning that names the threads. The main process does not do this itself: it cannot tell such a process from one whose keyword still runs after its client disconnected, which may finish and finalize its libraries.
+
 If the main process is killed, both pipes of each session process end: the data pipe ends the session as a disconnect does, and the stop channel asks for the stop as well. A session process whose keyword never returns ends once the keyword returns, as the server does today.
 
 ### 6. The main process runs no Robot Framework
@@ -94,9 +102,11 @@ The main process numbers its sessions from 1 and logs at INFO when a session sta
 
 A session process that ends before it connects to its pipe is logged as an error with its exit code, and the main process closes the client's connection; the client reports it as a session start that failed.
 
+A session process usually exits within a fraction of a second once its connection has ended. If it still runs after 5 seconds, a keyword of it still runs, whose client has gone: the main process logs that and goes on waiting, so that the end of the session is logged with its real exit code and a stop of the server still reaches the process. A start that is cancelled, because the server stops, waits for the spawn in its thread to end and then kills the process; until then it keeps the end of the stop channel that the spawn copies for the process.
+
 ### 8. `shared_execution` and the client's warning
 
-`ServerCapabilities` gets the optional `shared_execution: bool | None`. `RobotServerEndpoint` states `True` only in `tcp` and `pipe-server` mode with `--no-session-processes`; everywhere else it leaves the field out. The client's `_state_after_reimport()` takes the capabilities of the new session: a `GLOBAL` library keeps its state, unless the server restarted, only when they state `shared_execution`. The check of `started_server` goes, since a server that the client started serves one session and never states it.
+`ServerCapabilities` gets the optional `shared_execution: bool | None`. `RobotServerEndpoint` states `True` only in `tcp` and `pipe-server` mode with `--no-session-processes`; everywhere else it leaves the field out. The client's `_state_after_reimport()` takes the capabilities of the new session: a `GLOBAL` library keeps its state, unless the server restarted, only when they state `shared_execution`. The check of `started_server` stays: a server that the client started is a new process after a reconnect, whatever it states.
 
 ### 9. The option
 
@@ -107,8 +117,8 @@ A session process that ends before it connects to its pipe is logged as an error
 - [Each session process imports Robot Framework and the library anew; about 0.9 s per session on the Windows VM, so `rpc_scope=TEST` costs that per test] → Accepted by the maintainer. A pre-started session process could hide it later without changing the specs.
 - [Variable files of the server run once per session process instead of once per server] → A variable file with side effects runs them per session; the reference Server says so.
 - [A `GLOBAL` library no longer keeps its state across the sessions of a shared server] → `rpc_scope=GLOBAL` keeps one session for the run, and `--no-session-processes` keeps the old behavior. The warning after a reconnect says which applies.
-- [`spawn` with the console script on Windows is not tried yet] → Task 2.1 checks both ways to start the server on Linux and Windows before the rest builds on it.
 - [Many clients at once mean many processes] → One process per connected client, as long as it is connected. No limit, as for connections today.
+- [Ctrl+C in a terminal while a session process starts up, before it ignores SIGINT, prints a `KeyboardInterrupt` traceback of that process] → Rare, and only output: the process ends, and the server stops as it should. Avoiding it would need the main thread to ignore SIGINT around each spawn, which runs in a worker thread.
 - [The relay copies every byte once more] → Measured: 10–40 µs per call on Linux, about 400 µs on the Windows VM, and no visible difference for 5 MiB on Linux.
 
 ## Migration Plan

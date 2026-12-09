@@ -88,6 +88,24 @@ async def test_import_tracks_token_and_finalize_releases_it() -> None:
     assert context.finalized == [result.token]
 
 
+async def test_initialize_states_shared_execution_when_sessions_share_one_execution() -> None:
+    endpoint = RobotServerEndpoint(remote_context=cast(RobotRemoteContext, _StubContext()), shared_execution=True)
+
+    result = await endpoint.initialize(InitializeParams())
+
+    assert result.capabilities is not None
+    assert result.capabilities.shared_execution is True
+
+
+async def test_initialize_leaves_shared_execution_out_for_one_session() -> None:
+    endpoint = RobotServerEndpoint(remote_context=cast(RobotRemoteContext, _StubContext()))
+
+    result = await endpoint.initialize(InitializeParams())
+
+    assert result.capabilities is not None
+    assert result.capabilities.shared_execution is None
+
+
 @pytest.mark.parametrize(("pickles", "stated"), [(True, pickle.HIGHEST_PROTOCOL), (False, None)])
 async def test_initialize_states_the_pickle_protocol(pickles: bool, stated: int | None) -> None:
     endpoint = RobotServerEndpoint(remote_context=cast(RobotRemoteContext, _StubContext()), pickles=pickles)

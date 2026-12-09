@@ -78,8 +78,11 @@ async def test_the_log_names_the_pipe_that_the_server_listens_on(name: str) -> N
 
 @pytest.mark.skipif(sys.platform == "win32", reason="terminate() is a hard kill on Windows")
 @pytest.mark.parametrize("stop", ["SIGINT", "SIGTERM"])
-async def test_a_signal_stops_the_server_and_its_socket_file_is_gone(tmp_path: Path, name: str, stop: str) -> None:
-    process = await start_server("--pipe-server", name)
+@pytest.mark.parametrize("execution", ["--session-processes", "--no-session-processes"])
+async def test_a_signal_stops_the_server_and_its_socket_file_is_gone(
+    tmp_path: Path, name: str, stop: str, execution: str
+) -> None:
+    process = await start_server("--pipe-server", name, execution)
     try:
         await wait_until_up(process)
         peer = JsonRpcPeer(*await connect_when_listening(name, process))

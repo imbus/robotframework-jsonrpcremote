@@ -31,6 +31,7 @@ them, clients may import any library that the server can import; see
 | `--send-tracebacks`            | off                                                  | Send the traceback of an unexpected error to the client; see [Errors and tracebacks](#errors-and-tracebacks). |
 | `--pickles`, `--no-pickles`    | on, or `ROBOT_JSONRPC_PICKLES`                       | Whether the server reads and sends pickles, which carry Python objects that JSON cannot hold between Python peers; see [Values](/robotframework-jsonrpcremote/reference/protocol/#values). |
 | `--object-access`, `--no-object-access` | on, or `ROBOT_JSONRPC_OBJECT_ACCESS`        | Whether clients may read the attributes of the objects that stay on the server, call their methods and apply operations to them; see [Objects that stay on the server](#objects-that-stay-on-the-server). |
+| `--session-processes`, `--no-session-processes` | on, or `ROBOT_JSONRPC_SESSION_PROCESSES` | In TCP and pipe-server mode, whether the server runs the session of each client connection in a process of its own, or all sessions in one Robot Framework execution; see [Sessions in processes of their own](#sessions-in-processes-of-their-own). |
 | `--version`                    |                                                      | Show the version and exit. |
 | `-h`, `--help`                 |                                                      | Show the options and exit. |
 
@@ -38,9 +39,10 @@ them, clients may import any library that the server can import; see
 
 An option on the command line takes precedence over its environment variable.
 A value that the option does not take, such as a port that is not a number,
-an unknown mode or a value of `ROBOT_JSONRPC_PICKLES` or
-`ROBOT_JSONRPC_OBJECT_ACCESS` that is no truth value, ends the server with the usage error of the option and exit code 2, as on the
-command line.
+an unknown mode or a value of `ROBOT_JSONRPC_PICKLES`,
+`ROBOT_JSONRPC_OBJECT_ACCESS` or `ROBOT_JSONRPC_SESSION_PROCESSES` that is no
+truth value, ends the server with the usage error of the option and exit code 2,
+as on the command line.
 
 | Variable                  | Sets the default of |
 | ------------------------- | ------------------- |
@@ -50,6 +52,7 @@ command line.
 | `ROBOT_JSONRPC_PIPE_NAME` | `--pipe-name`       |
 | `ROBOT_JSONRPC_PICKLES`   | `--pickles` and `--no-pickles`: `true`, `yes`, `on` or `1` turn pickles on, and `false`, `no`, `off`, `0`, `none` or an empty value turn them off, ignoring case, as Robot Framework reads them |
 | `ROBOT_JSONRPC_OBJECT_ACCESS` | `--object-access` and `--no-object-access`, with the truth values of `ROBOT_JSONRPC_PICKLES` |
+| `ROBOT_JSONRPC_SESSION_PROCESSES` | `--session-processes` and `--no-session-processes`, with the truth values of `ROBOT_JSONRPC_PICKLES` |
 
 ## Pipe modes
 
@@ -88,11 +91,42 @@ exits with exit code 1.
 a socket file on which nobody listens, as a server that was killed leaves it
 behind. When it stops, it removes its socket file.
 
+## Sessions in processes of their own
+
+In TCP and pipe-server mode, the server accepts the connections of its clients
+and runs the session of each in a process of its own, which it starts for the
+connection and which ends with it. It passes what the client and the session
+process send on to the other side, over a local pipe, whatever the transport of
+the client. Sessions therefore run at the same time and share no library
+instance, module state or variable; see
+[Several libraries on one server](/robotframework-jsonrpcremote/guides/several-libraries/#a-process-for-each-session).
+
+A session process runs Robot Framework with the options of the server: it adds
+the directories of `--pythonpath`, sets the variables of `--variable` and
+`--outputdir` and loads the files of `--variablefile`, for each session anew.
+It imports Robot Framework and the libraries of its session before the first
+keyword runs.
+
+The server logs `Session N started for <client> in process <pid>` when a session
+starts and `Session N ended with exit code <code>` when it ends, numbering the
+sessions from 1. The lines that a session process logs start with `[session N]`.
+A session process that ends before it can serve its client is logged as an
+error, and the server closes that client's connection. If a client disconnects
+while a keyword of its session runs, the server logs that the session lost its
+connection; the session process finalizes its libraries once the keyword has
+returned, and then ends. A session process that a
+thread of a library keeps alive after its session ended ends 5 seconds later,
+with a warning that names the threads.
+
+With `--no-session-processes`, the server runs all sessions in one Robot
+Framework execution in its own process. In stdio and pipe mode, the server
+serves one session anyway, and the option makes no difference.
+
 ## Robot Framework on the server
 
 The server runs Robot Framework itself: it imports the libraries in an
-execution of its own and runs their keywords there. A remote keyword therefore
-sees the variables of the server's execution, set with `--variable`,
+execution of its own for each session and runs their keywords there. A remote
+keyword therefore sees the variables of that execution, set with `--variable`,
 `--variablefile` and `--outputdir`, not those of the suite that calls it; for
 example, `${TEST NAME}` is the name of the server's internal test. The values
 of its arguments come finished from the client: the server resolves no variables
@@ -100,7 +134,7 @@ or escapes in them. Robot Framework converts them by the signature of the
 keyword, as for a local library, also by the type of a default: the string
 `[3, 4]` becomes a list for an argument whose default is a list. `BuiltIn`
 keywords that a library calls, for example to set a variable or to run another
-keyword, act on the server's execution, too.
+keyword, act on the execution of the session, too.
 
 ## Objects that stay on the server
 
@@ -194,6 +228,15 @@ before it closes the connections. A keyword that does not return delays the
 stop, since Robot Framework runs it and the server cannot interrupt it. Such a
 server has to be killed, as Kubernetes does at the end of a pod's termination
 grace period.
+
+With [sessions in processes of their own](#sessions-in-processes-of-their-own),
+the server stops accepting connections and asks each session process to stop,
+over a channel of its own, on every platform. Each session process stops as
+described above, so the keyword that runs in a session finishes and its result
+reaches its client. The server exits once all its session processes have ended.
+Ctrl+C in a terminal reaches the session processes as well, and they stop the
+same way. If the server process is killed, its session processes end, too, each
+once no keyword runs in it anymore.
 
 The client reports the closed connection as a lost connection for the rest of
 its session; see

@@ -1,5 +1,6 @@
 import asyncio
 import os
+import pickle
 import secrets
 import socket
 import subprocess
@@ -11,8 +12,22 @@ from typing import Any
 import pytest
 from server_over_pipes import TIMEOUT, connect_when_listening, echo, end, start_server
 
-from jsonrpcpeer import open_pipe_connection, start_pipe_server
-from robot_jsonrpcremote_server.__main__ import _parse_addresses, build_arg_parser
+from jsonrpcpeer import JsonRpcPeer, create_pipe_subprocess, open_pipe_connection, start_pipe_server
+from robot_jsonrpcremote_protocol import (
+    IMPORT_LIBRARY_REQUEST,
+    INITIALIZE_REQUEST,
+    INITIALIZED_NOTIFICATION,
+    RUN_KEYWORD_REQUEST,
+    ImportLibraryParams,
+    ImportLibraryResult,
+    InitializedParams,
+    InitializeParams,
+    InitializeResult,
+    RunKeywordParams,
+    RunKeywordResult,
+)
+from robot_jsonrpcremote_server.__main__ import _parse_addresses, build_arg_parser, parse_settings
+from robot_jsonrpcremote_server._settings import ServerSettings
 
 # --- _parse_addresses ------------------------------------------------------
 
@@ -98,6 +113,93 @@ def test_the_help_names_no_planned_mode() -> None:
     assert "not yet implemented" not in help_text
     assert "--pipe NAME" in help_text
     assert "--pipe-server NAME" in help_text
+
+
+# --- settings ---------------------------------------------------------------
+
+
+def test_the_settings_of_the_command_line_survive_pickling(server_environment: pytest.MonkeyPatch) -> None:
+    # A session process gets the settings of the server as they are; pickle must copy every one of them.
+    settings = parse_settings(
+        [
+            "--pipe-server",
+            "robot",
+            "--pythonpath",
+            "libs",
+            "--variable",
+            "NAME:value",
+            "--variablefile",
+            "vars.py",
+            "--outputdir",
+            "out",
+            "--verbose",
+            "--send-tracebacks",
+            "--no-pickles",
+            "--no-object-access",
+            "--no-session-processes",
+            "LibA",
+            "LibB",
+        ]
+    )
+
+    assert pickle.loads(pickle.dumps(settings)) == settings
+    assert settings == ServerSettings(
+        mode="pipe-server",
+        pipe_name="robot",
+        libraries=("LibA", "LibB"),
+        pythonpath=("libs",),
+        variables=("NAME:value",),
+        variablefiles=("vars.py",),
+        outputdir="out",
+        verbose=True,
+        send_tracebacks=True,
+        pickles=False,
+        object_access=False,
+        session_processes=False,
+    )
+
+
+async def test_serving_with_settings_in_pipe_mode_serves_one_client(tmp_path: Path) -> None:
+    variable_file = tmp_path / "settings_vars.py"
+    variable_file.write_text('SETTINGS_PROBE = "from the variable file"\n')
+    code = (
+        "import sys\n"
+        "from robot_jsonrpcremote_server.__main__ import serve\n"
+        "from robot_jsonrpcremote_server._settings import ServerSettings\n"
+        "address = sys.argv[-1].removeprefix('--pipe=')\n"
+        "serve(ServerSettings(\n"
+        "    mode='pipe', pipe_name=address, libraries=('BuiltIn',),\n"
+        f"    variablefiles=({str(variable_file)!r},),\n"
+        "))\n"
+    )
+    process, reader, writer = await asyncio.wait_for(
+        create_pipe_subprocess(sys.executable, "-c", code, stdin=asyncio.subprocess.DEVNULL), TIMEOUT
+    )
+    peer = JsonRpcPeer(reader, writer)
+    peer.start()
+    try:
+        initialize = peer.send_request_typed(InitializeResult, INITIALIZE_REQUEST, InitializeParams())
+        await asyncio.wait_for(initialize, TIMEOUT)
+        await peer.send_notification(INITIALIZED_NOTIFICATION, InitializedParams())
+        imported = await asyncio.wait_for(
+            peer.send_request_typed(ImportLibraryResult, IMPORT_LIBRARY_REQUEST, ImportLibraryParams(name="BuiltIn")),
+            TIMEOUT,
+        )
+        result = await asyncio.wait_for(
+            peer.send_request_typed(
+                RunKeywordResult,
+                RUN_KEYWORD_REQUEST,
+                RunKeywordParams(library_token=imported.token, name="Get Variable Value", args=["${SETTINGS_PROBE}"]),
+            ),
+            TIMEOUT,
+        )
+    finally:
+        await peer.stop()
+        exit_code = await asyncio.wait_for(process.wait(), TIMEOUT)
+
+    assert result.error is None
+    assert result.result == "from the variable file"
+    assert exit_code == 0
 
 
 # --- configure_logging ------------------------------------------------------
@@ -321,6 +423,40 @@ def test_object_access_value_that_is_no_truth_value_is_a_usage_error() -> None:
 
     assert result.returncode == 2
     assert "ROBOT_JSONRPC_OBJECT_ACCESS" in result.stderr
+    assert "ROBOT_JSONRPC_PICKLES" not in result.stderr
+    assert "'maybe'" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "up and running" not in result.stderr
+
+
+def test_session_processes_are_on_by_default(server_environment: pytest.MonkeyPatch) -> None:
+    assert parse_settings(["Lib"]).session_processes is True
+
+
+def test_no_session_processes_turns_them_off(server_environment: pytest.MonkeyPatch) -> None:
+    assert parse_settings(["--no-session-processes", "Lib"]).session_processes is False
+    assert parse_settings(["--session-processes", "Lib"]).session_processes is True
+
+
+def test_session_processes_turned_off_from_the_environment(server_environment: pytest.MonkeyPatch) -> None:
+    server_environment.setenv("ROBOT_JSONRPC_SESSION_PROCESSES", "no")
+
+    assert parse_settings(["Lib"]).session_processes is False
+
+
+def test_command_line_takes_precedence_for_session_processes(server_environment: pytest.MonkeyPatch) -> None:
+    server_environment.setenv("ROBOT_JSONRPC_SESSION_PROCESSES", "off")
+    assert parse_settings(["--session-processes", "Lib"]).session_processes is True
+
+    server_environment.setenv("ROBOT_JSONRPC_SESSION_PROCESSES", "on")
+    assert parse_settings(["--no-session-processes", "Lib"]).session_processes is False
+
+
+def test_session_processes_value_that_is_no_truth_value_is_a_usage_error() -> None:
+    result, _ = _run_server("SomeLib", env=_environment(ROBOT_JSONRPC_SESSION_PROCESSES="maybe"))
+
+    assert result.returncode == 2
+    assert "ROBOT_JSONRPC_SESSION_PROCESSES" in result.stderr
     assert "ROBOT_JSONRPC_PICKLES" not in result.stderr
     assert "'maybe'" in result.stderr
     assert "Traceback" not in result.stderr

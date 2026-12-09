@@ -31,8 +31,18 @@ server imports the remote library again, with the same arguments.
 
 ## What a new session keeps
 
-Whether the remote library keeps its state from one session to the next depends
-on its scope in Robot Framework:
+Nothing of the previous one: the server runs each session in a process of its
+own, so a new session gets new instances of the remote libraries, whatever their
+scope in Robot Framework, and new library modules. Over TCP and `pipe://`, the
+server starts that process for the session; with a `pipe:` or `stdio:` URI with
+a command, the client starts a new server for it. A library whose state has to
+last the whole run, such as an application that it opened, is imported with
+`rpc_scope=GLOBAL`, so that its session lasts the run.
+
+A server that was started with `--no-session-processes` runs all sessions in
+one Robot Framework execution; see
+[Several libraries on one server](/robotframework-jsonrpcremote/guides/several-libraries/#one-execution-for-all-sessions).
+There, the scope of the remote library decides:
 
 - A library class with the test or suite scope, test being the default, gets a
   new instance in each session. A session starts without the state of the
@@ -42,10 +52,8 @@ on its scope in Robot Framework:
   with the same arguments uses the same instance, so its state outlives the
   session.
 
-Over TCP and `pipe://`, all sessions run in the same server process, so state
-outside the instance, such as variables of a module, is shared in any case.
-With a `pipe:` or `stdio:` URI with a command, each session has a server
-process of its own.
+State outside the instance, such as variables of a module, is shared there in
+any case.
 
 ## Example: a session per test
 

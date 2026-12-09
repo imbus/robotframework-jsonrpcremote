@@ -115,8 +115,12 @@ class RobotServerEndpoint(ServerEndpoint):
         verbose: bool = False,
         pickles: bool = True,
         object_access: bool = True,
+        shared_execution: bool = False,
     ) -> None:
         self.remote_context = remote_context
+        # Whether this server runs the sessions of several clients in one Robot Framework execution; stated in the
+        # answer to `initialize` only then, so that a client knows whether a GLOBAL library outlives a session.
+        self.shared_execution = shared_execution
         # Whether the server reads pickles; with --no-pickles, it states none in its answer to `initialize`.
         self.reads_pickles = pickles
         # Whether the server answers object requests; --no-object-access turns them off.
@@ -213,7 +217,12 @@ class RobotServerEndpoint(ServerEndpoint):
         )
 
         return InitializeResult(
-            capabilities=ServerCapabilities(support_exit=True, libraries=self.libraries, pickle_protocol=own),
+            capabilities=ServerCapabilities(
+                support_exit=True,
+                libraries=self.libraries,
+                pickle_protocol=own,
+                shared_execution=True if self.shared_execution else None,
+            ),
             server_info=ServerInfo(name="RobotJsonRpcRemoteServer", version=__version__),
         )
 

@@ -35,6 +35,7 @@ from robot_jsonrpcremote_protocol import (
     RobotJsonRpcErrorCode,
     RunKeywordParams,
     RunKeywordResult,
+    ServerCapabilities,
     ServerEndpoint,
     SetLogLevelParams,
     ShutdownParams,
@@ -122,6 +123,21 @@ def test_initialize_params_json_roundtrip() -> None:
 def test_initialize_params_carry_the_log_level() -> None:
     assert from_json(as_json(InitializeParams(log_level="DEBUG")), InitializeParams).log_level == "DEBUG"
     assert from_json(as_json(InitializeParams()), InitializeParams).log_level is None
+
+
+def test_server_capabilities_read_shared_execution() -> None:
+    result = from_json('{"capabilities": {"support_exit": true, "shared_execution": true}}', InitializeResult)
+    assert result.capabilities is not None
+    assert result.capabilities.shared_execution is True
+    assert as_json(ServerCapabilities(shared_execution=True)) == '{"shared_execution": true}'
+
+
+def test_server_capabilities_without_shared_execution_read_none() -> None:
+    # A server without the field counts as running each session apart.
+    result = from_json('{"capabilities": {"support_exit": true}}', InitializeResult)
+    assert result.capabilities is not None
+    assert result.capabilities.shared_execution is None
+    assert "shared_execution" not in as_json(ServerCapabilities(support_exit=True))
 
 
 def test_set_log_level_notification_roundtrip() -> None:
