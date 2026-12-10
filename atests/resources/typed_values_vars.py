@@ -29,7 +29,7 @@ TYPED_VALUES = [
     frozenset({1, 2}),
     OrderedDict([("b", 2), ("a", 1)]),
     Level.HIGH,
-    {"when": datetime.datetime(2025, 12, 18, 14, 30, tzinfo=datetime.UTC), "point": Point(1, 2)},
+    {"when": datetime.datetime(2025, 12, 18, 14, 30, tzinfo=datetime.UTC), "color": Color.RED},
     [Point(1, 2)],
     {"a": Color.RED},
     Perm.R | Perm.X,

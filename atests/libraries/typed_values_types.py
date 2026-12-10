@@ -28,8 +28,10 @@ class Level(IntEnum):
 
 
 class Plan(TypedDict):
+    """Its keys have types that Robot Framework 7.2 converts: it fails on a key of a dataclass, also locally."""
+
     when: datetime
-    point: Point
+    color: Color
 
 
 class Overrides(TypedDict, total=False):

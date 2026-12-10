@@ -17,7 +17,7 @@ Probed on Python 3.12 to 3.14 with `typing_extensions` 4.16 and Robot Framework 
 
 - `typing_extensions.is_typeddict` knows the `TypedDict` classes of `typing` and of `typing_extensions`; `typing.is_typeddict` misses the latter. `typing_extensions.get_type_hints` drops `ReadOnly` also on 3.12, `typing.get_type_hints` does not.
 - `typing_extensions.is_protocol` is true for protocols and their generic aliases, and false for the abstract classes of `collections.abc`.
-- Robot Framework converts the text of a `TypedDict | None` argument by the types of its keys, the text of `Sequence[int]` to a list and of `Mapping[str, int]` to a dict, and the text of a `PurePath` to the pure path of its system. It converts no flag that is no single member, neither from text nor from a number.
+- Robot Framework converts the text of a `TypedDict | None` argument by the types of its keys, the text of `Sequence[int]` to a list and of `Mapping[str, int]` to a dict, and the text of a `PurePath` to the pure path of its system. It converts no flag that is no single member, neither from text nor from a number. Robot Framework 7.2 fails to convert a `TypedDict` argument whose key has a type without a converter, such as a dataclass, with "'NoneType' object has no attribute 'no_conversion_needed'", also for a local library; 7.5 passes such a value on. So the Robot tests give their `TypedDict` keys that 7.2 converts, and the unit tests cover a dataclass in a `TypedDict`.
 - `isoformat()` with `[key]` appended and read back with `fromisoformat` and `astimezone(ZoneInfo(key))` gives the same `datetime`, with its `fold` and its `ZoneInfo`.
 - `tzdata`, which `ZoneInfo` needs on Windows, comes into the dev environment only through `robotframework-robocop`.
 

@@ -85,7 +85,7 @@ class TypedValuesLib:
         """Checks the type of the value of each key, a ``TypedDict`` having no class of its own."""
         _checked(value, dict)
         _checked(value["when"], datetime)
-        _checked(value["point"], Point)
+        _checked(value["color"], Color)
         return value
 
     def same_points(self, value: Sequence[Point]) -> Sequence[Point]:

@@ -13,8 +13,8 @@ The client SHALL encode an argument and decode a return value whose declared typ
 
 #### Scenario: A return value
 
-- **WHEN** a keyword whose return type is `mytypes.Plan` returns a dict whose `when` is a `datetime` and whose `point` is `Point(x=1, y=2)` of `mytypes.Point`
-- **THEN** the keyword returns a dict whose `when` is that `datetime` and whose `point` is `Point(x=1, y=2)`, with pickles and without
+- **WHEN** a keyword whose return type is `mytypes.Plan` returns a dict whose `when` is a `datetime` and whose `color` is the member `RED` of `mytypes.Color`
+- **THEN** the keyword returns a dict whose `when` is that `datetime` and whose `color` is the member `RED`, with pickles and without
 
 ### Requirement: Keyword values declared as an abstract container travel by the type of their items
 
