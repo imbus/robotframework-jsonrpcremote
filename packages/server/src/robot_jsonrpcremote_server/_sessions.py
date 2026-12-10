@@ -16,12 +16,22 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from multiprocessing import active_children, get_context
-from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
+from typing import TypeAlias
 
 from jsonrpcpeer import pipe_address, start_pipe_server
 
 from ._settings import ServerSettings
+
+# What multiprocessing.Pipe() gives on this platform.
+if sys.platform == "win32":
+    from multiprocessing.connection import PipeConnection
+
+    Channel: TypeAlias = PipeConnection
+else:
+    from multiprocessing.connection import Connection
+
+    Channel: TypeAlias = Connection
 
 logger = logging.getLogger("robot_jsonrpcremote_server")
 
@@ -50,7 +60,7 @@ class SessionLink:
     """What a session process gets besides the settings: its number, and the end of its stop channel."""
 
     number: int
-    stop: Connection
+    stop: Channel
 
     def watch(self, stop: Callable[[], None]) -> None:
         """Call ``stop`` in a thread of its own once the main process asks for the stop, or once it is gone."""
@@ -108,12 +118,15 @@ def _end_if_kept_alive(timeout: float) -> None:
 
 def _private_address() -> tuple[str, str | None]:
     """A new address that only this user can reach, and the directory to remove with it, if any."""
+    directory: str | None = None
     if sys.platform == "win32":
         # As many random bits as create_pipe_subprocess() of jsonrpcpeer uses.
-        return rf"\\.\pipe\robot-jsonrpcremote-session-{secrets.token_hex(16)}", None
-    # The directory has the mode 0700, so only the current user can reach the socket file.
-    directory = tempfile.mkdtemp(prefix="robot-jsonrpcremote-session-")
-    return os.path.join(directory, "pipe"), directory
+        address = rf"\\.\pipe\robot-jsonrpcremote-session-{secrets.token_hex(16)}"
+    else:
+        # The directory has the mode 0700, so only the current user can reach the socket file.
+        directory = tempfile.mkdtemp(prefix="robot-jsonrpcremote-session-")
+        address = os.path.join(directory, "pipe")
+    return address, directory
 
 
 @dataclass
@@ -123,7 +136,7 @@ class StartedSession:
     process: BaseProcess
     reader: asyncio.StreamReader
     writer: asyncio.StreamWriter
-    stop: Connection
+    stop: Channel
 
     def ask_to_stop(self) -> None:
         """Ask the session process to stop as a server does: a running keyword completes first."""

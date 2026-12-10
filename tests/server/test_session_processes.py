@@ -13,7 +13,6 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from multiprocessing import Pipe, get_context
-from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import Any
@@ -45,7 +44,7 @@ from robot_jsonrpcremote_protocol import (
     ShutdownResult,
 )
 from robot_jsonrpcremote_server import _sessions
-from robot_jsonrpcremote_server._sessions import _MainProcess, start_session, wait_for_exit
+from robot_jsonrpcremote_server._sessions import Channel, _MainProcess, start_session, wait_for_exit
 from robot_jsonrpcremote_server._settings import ServerSettings
 
 SESSION_LIBRARY = '''
@@ -157,20 +156,25 @@ def _process_exists(pid: int) -> bool:
             return bool(ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == 0x102)
         finally:
             ctypes.windll.kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
+    else:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
         return True
-    return True
 
 
 def _kill(pid: int) -> None:
     """End the process ``pid`` at once, if it still runs."""
-    if _process_exists(pid):
-        # On Windows, os.kill() ends a process with TerminateProcess() for any other signal than the console events.
-        os.kill(pid, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
+    if not _process_exists(pid):
+        return
+    if sys.platform == "win32":
+        # os.kill() ends a process with TerminateProcess() for any other signal than the console events.
+        os.kill(pid, signal.SIGTERM)
+    else:
+        os.kill(pid, signal.SIGKILL)
 
 
 def _wait_until_gone(*pids: int, timeout: float = 10) -> list[int]:
@@ -227,7 +231,11 @@ class _Server:
 
 @contextmanager
 def _running_server(directory: Path, mode: str, *arguments: str, process_group: bool = False) -> Iterator[_Server]:
-    """A server as a process of its own; ``mode`` is tcp or pipe-server; with ``process_group``, in a new one."""
+    """A server as a process of its own; ``mode`` is tcp or pipe-server; with ``process_group``, in a new one.
+
+    The server and the test run in ``directory``: the name of the pipe is relative to it, since macOS allows only 104
+    bytes for the path of a socket file, and the folders of pytest's temporary directories are long there.
+    """
     (directory / "SessionLib.py").write_text(SESSION_LIBRARY)
     (directory / "ClosingSessionLib.py").write_text(CLOSING_LIBRARY)
     if mode == "tcp":
@@ -235,8 +243,6 @@ def _running_server(directory: Path, mode: str, *arguments: str, process_group: 
         transport = ["--port", address]
     else:
         address = f"robot-session-test-{secrets.token_hex(8)}"
-        if sys.platform != "win32":
-            address = str(directory / address)
         transport = ["--pipe-server", address]
     stderr = directory / f"server-{secrets.token_hex(4)}.stderr"
     with stderr.open("w") as file:
@@ -258,7 +264,8 @@ def _running_server(directory: Path, mode: str, *arguments: str, process_group: 
     server = _Server(mode, address, stderr, process)
     try:
         server.wait_for_log("up and running")
-        yield server
+        with contextlib.chdir(directory):
+            yield server
     finally:
         process.terminate()
         try:
@@ -499,7 +506,8 @@ async def test_sigint_to_the_process_group_stops_the_server_and_its_sessions(tmp
         async with _client(server) as first, _client(server) as second:
             await _run_keywords(first, "SessionLib", ("Count Calls", []))
             await _run_keywords(second, "SessionLib", ("Count Calls", []))
-            os.killpg(server.process.pid, signal.SIGINT)
+            if sys.platform != "win32":
+                os.killpg(server.process.pid, signal.SIGINT)
             closed = await asyncio.wait_for(asyncio.gather(first.completion, second.completion), TIMEOUT)
         code = server.process.wait(10)
     log = server.log()
@@ -519,7 +527,7 @@ async def test_killing_the_server_ends_its_session_processes(server: _Server) ->
         assert isinstance(one.result, int)
         assert isinstance(two.result, int)
         # The server process itself: on Windows, the process of the test may be the launcher of a virtual environment.
-        os.kill(main.result, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
+        _kill(main.result)
         still_running = await asyncio.to_thread(_wait_until_gone, one.result, two.result)
 
     assert still_running == []
@@ -561,7 +569,7 @@ class _RecordingSpawn:
         self._spawn = get_context("spawn")
         self.processes: list[BaseProcess] = []
 
-    def Pipe(self, duplex: bool = True) -> tuple[Connection, Connection]:  # noqa: N802 - as multiprocessing names it
+    def Pipe(self, duplex: bool = True) -> tuple[Channel, Channel]:  # noqa: N802 - as multiprocessing names it
         return self._spawn.Pipe(duplex)
 
     def Process(self, **kwargs: Any) -> BaseProcess:  # noqa: N802 - as multiprocessing names it
@@ -618,7 +626,7 @@ class _ContextOfProcessesThatNeverConnect:
     Process = _NeverConnects
 
     @staticmethod
-    def Pipe(duplex: bool = True) -> tuple[Connection, Connection]:  # noqa: N802 - as multiprocessing names it
+    def Pipe(duplex: bool = True) -> tuple[Channel, Channel]:  # noqa: N802 - as multiprocessing names it
         return Pipe(duplex)
 
 
