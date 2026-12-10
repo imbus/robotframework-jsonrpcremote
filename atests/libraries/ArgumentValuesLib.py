@@ -28,6 +28,11 @@ class ArgumentValuesLib:
         """Returns the ``repr`` of what it got."""
         return repr(value)
 
+    @keyword(types=None)
+    def without_conversion(self, value: int) -> str:
+        """Returns the ``repr`` of what it got, which Robot Framework does not convert to ``int``."""
+        return repr(value)
+
     def var_args(self, *values: Any) -> str:
         """Returns the ``repr`` of what it got."""
         return repr(values)

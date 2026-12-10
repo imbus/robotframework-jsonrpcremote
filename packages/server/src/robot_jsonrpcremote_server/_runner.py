@@ -283,7 +283,8 @@ def _decode_arguments(
     """The arguments of a call from the value format of its client; one that is refused fails the call."""
     spec = kw.args
     positional = list(spec.positional)
-    types = spec.types
+    # None where the keyword turns its type conversion off, with @keyword(types=None).
+    types = spec.types or {}
 
     def decode(data: AnyType, label: str, argument: str | None) -> Any:
         hint = _hint_of(types.get(argument) if argument is not None else None)

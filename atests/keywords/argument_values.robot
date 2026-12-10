@@ -105,6 +105,11 @@ A Run Keyword Variant Finds Control Words
     ${remote}=    Remote.Words Of A Variant    first    AND    second    ELSE    C:\\temp    \${amount}
     Should Be Equal    ${remote}    ${local}
 
+A Keyword That Turns Its Type Conversion Off
+    [Documentation]    @keyword(types=None) leaves the keyword without types, as BuiltIn's Get Variable Value on
+    ...    Robot Framework 7.2.
+    Without Conversion    42
+
 Var Args Without Values
     Var Args
 

@@ -195,6 +195,10 @@ class EndToEndLib:
     @keyword("Wait ${seconds:\\\\d+} Seconds")
     def wait_seconds(self, seconds: int):
         return repr(seconds)
+
+    @keyword(types=None)
+    def repr_without_conversion(self, value: Point):
+        return repr(value)
 """
 
 MISSING_DEPENDENCY_LIBRARY = """\
@@ -826,6 +830,18 @@ async def test_a_dataclass_argument_becomes_its_class(port: int) -> None:
 
     assert result.error is None
     assert result.result == "Point(x=1, y=2)"
+
+
+async def test_a_keyword_without_types_gets_its_arguments_as_they_arrive(port: int) -> None:
+    # @keyword(types=None) leaves the keyword without types, as BuiltIn's Get Variable Value on Robot Framework 7.2.
+    async with _session(port) as session:
+        positional = await session.run_keyword("Repr Without Conversion", [{"x": 1, "y": 2}])
+        named = await session.run_keyword("Repr Without Conversion", kwargs={"value": {"x": 1, "y": 2}})
+
+    assert positional.error is None
+    assert positional.result == "{'x': 1, 'y': 2}"
+    assert named.error is None
+    assert named.result == "{'x': 1, 'y': 2}"
 
 
 async def test_named_arguments_become_their_declared_types(port: int) -> None:
