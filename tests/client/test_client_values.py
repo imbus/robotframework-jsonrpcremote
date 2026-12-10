@@ -544,15 +544,33 @@ def test_a_pending_release_goes_out_before_the_next_request(
     assert order == [RUN_KEYWORD_REQUEST, RELEASE_REFERENCES_NOTIFICATION, RUN_KEYWORD_REQUEST]
 
 
-def test_a_remote_object_collected_in_another_thread_is_released(server: FakeServer, connect: Any) -> None:
+def test_a_remote_object_collected_in_another_thread_is_released(
+    server: FakeServer, connect: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    callback_threads: list[threading.Thread] = []
+    released = _RemoteObjects._released
+
+    def released_and_seen(self: _RemoteObjects, text: str, count: list[int]) -> None:
+        callback_threads.append(threading.current_thread())
+        released(self, text, count)
+
+    monkeypatch.setattr(_RemoteObjects, "_released", released_and_seen)
     remote = connect()
     _returns(server, _reference("X"))
-    held = [_call(remote, "x")]
-    gc.collect()
 
-    thread = threading.Thread(target=held.clear)
+    def hold_and_drop() -> None:
+        # One thread makes the remote object and drops it, and so runs its callback on every build. On a
+        # free-threaded one, a thread that drops the last reference to an object that another thread made leaves
+        # the freeing, and the callback, to that thread.
+        held = [_call(remote, "x")]
+        gc.collect()
+        held.clear()
+
+    thread = threading.Thread(target=hold_and_drop)
     thread.start()
     thread.join(5)
+
+    assert callback_threads == [thread]
 
     wait_until(lambda: _releases(server) == [{"references": [{"ref": "X", "count": 1}]}])
 
@@ -652,11 +670,17 @@ def test_a_new_remote_object_while_the_old_one_is_collected_keeps_its_own_count(
     monkeypatch.setattr(_RemoteObjects, "_released", released_later)
     remote = connect()
     _returns(server, _reference("X"), _reference("X"))
-    held = [_call(remote, "x")]
-    gc.collect()
+
+    def hold_and_drop() -> None:
+        # One thread makes the old remote object and drops it, and so runs its callback on every build. On a
+        # free-threaded one, a thread that drops the last reference to an object that another thread made leaves
+        # the freeing, and the callback, to that thread.
+        held = [_call(remote, "x")]
+        gc.collect()
+        held.clear()
 
     # The callback of the old remote object runs in another thread, while a result with the same text is decoded.
-    collecting = threading.Thread(target=held.clear)
+    collecting = threading.Thread(target=hold_and_drop)
     collecting.start()
     assert dying.wait(5)
     new = _call(remote, "x")
