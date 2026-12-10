@@ -70,6 +70,9 @@ jobs:
           - { version: "7.4", with: "--with robotframework~=7.4.0" }
           # The version in uv.lock.
           - { version: locked, with: "" }
+    env:
+      # Python in UTF-8 mode on every system, also for pipes and files on Windows, where it would use the code page.
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v7
 
