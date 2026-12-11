@@ -32,7 +32,7 @@ Robot Framework frees an ended scope only when Python's cyclic garbage collector
 
 **Non-Goals:**
 
-- Following the client while one Robot Framework context serves several sessions (see decision 1).
+- Following the client on a server with `--no-session-processes`, where one Robot Framework context serves several sessions (see decision 1).
 - Variables that outlive the session.
 - Other automatic variables than `${TEST NAME}` and `${SUITE NAME}`.
 
@@ -40,7 +40,11 @@ Robot Framework frees an ended scope only when Python's cyclic garbage collector
 
 ### 1. Only with a Robot Framework process per session
 
-Several clients that share one context share one stack of scopes. Following the path of one client would end or start frames under another's running keywords. Switching a stack per session before each command, as the runner switches the log level, was considered; the maintainer decided to wait for a Robot Framework process per session instead, which the roadmap plans for other reasons as well: sessions then do not see each other's libraries, variables or failures. This change is applied after the change that brings it.
+Several clients that share one context share one stack of scopes. Following the path of one client would end or start frames under another's running keywords. Switching a stack per session before each command, as the runner switches the log level, was considered; the maintainer decided to wait for a Robot Framework process per session instead, which `add-session-processes` brought for other reasons as well: sessions do not see each other's libraries, variables or failures. A server in `stdio` or `pipe` mode serves one session anyway.
+
+A server started with `--no-session-processes` still runs all sessions in one execution. The maintainer decided that it ignores `scope`: the runner follows the path only when the endpoint does not state `shared_execution`, which the endpoint already knows, and the client sends `scope` to every server, without logic of its own. Such a server keeps its variables as before this change, until it stops.
+
+Alternatives for that server: the client leaves `scope` out when the server states `shared_execution`, which saves the bytes, but the server still has to handle another client that sends it; or the server follows the path while only one client is connected, which is hard to predict. Both rejected.
 
 ### 2. The path travels with each request
 
@@ -64,7 +68,7 @@ Why the result's `id`: it identifies one call, not one keyword, so the second ca
 
 ### 4. The session's process follows the path with a `VariableScopes` of its own
 
-The client's frames do not nest inside the server's internal suite and test: `end_test()` and `end_suite()` reset the pointers of `VariableScopes` to the current test and suite, so ending a client's test inside the internal test would leave the internal state broken. Instead, when the session's process starts, it makes a `VariableScopes` of its own, with the global variables from the server's options, and sets it as `namespace.variables` of the context in which it runs the session's commands.
+The client's frames do not nest inside the server's internal suite and test: `end_test()` and `end_suite()` reset the pointers of `VariableScopes` to the current test and suite, so ending a client's test inside the internal test would leave the internal state broken. Instead, when the session's process starts, or a server in `stdio` or `pipe` mode, it makes a `VariableScopes` of its own, with the global variables from the server's options, and sets it as `namespace.variables` of the context in which it runs the session's commands.
 
 Before each request with `scope`, the runner compares the path with its stack of frames by id:
 
@@ -87,4 +91,4 @@ When the connection ends, the runner ends all frames as in decision 4, innermost
 
 ## Migration Plan
 
-None. The remote library has not been released as 1.0. This change waits for the server to run a Robot Framework process per session.
+None. The remote library has not been released as 1.0.

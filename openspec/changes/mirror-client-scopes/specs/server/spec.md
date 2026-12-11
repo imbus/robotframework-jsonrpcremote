@@ -2,7 +2,7 @@
 
 ### Requirement: The server's variable scopes follow the client's scope path
 
-Before it runs a request that carries `scope`, the server SHALL end its frames that the path no longer holds, innermost first, and start the frames that are new, with Robot Framework's variable scopes of suites, tests and keywords, so that variables set on the server last as long as the client's frame they were set in. A request without `scope` SHALL run in the frames as they are.
+In a session with a Robot Framework execution of its own, before it runs a request that carries `scope`, the server SHALL end its frames that the path no longer holds, innermost first, and start the frames that are new, with Robot Framework's variable scopes of suites, tests and keywords, so that variables last as long as the client's frame they were set in. A request without `scope` SHALL run in the frames as they are.
 
 #### Scenario: A test variable
 
@@ -26,7 +26,7 @@ Before it runs a request that carries `scope`, the server SHALL end its frames t
 
 ### Requirement: The server's scopes start and end with the session
 
-Each session SHALL start with no frames of the client on the server and SHALL end all of its frames when its connection ends, in the thread that runs the keywords, so that no variable set by a library outlives its session.
+Each session with a Robot Framework execution of its own SHALL start with no frames of the client on the server and SHALL end all of its frames when its connection ends, in the thread that runs the keywords, so that no variable set by a library outlives its session.
 
 #### Scenario: A global variable and rpc_scope=TEST
 
@@ -37,3 +37,12 @@ Each session SHALL start with no frames of the client on the server and SHALL en
 
 - **WHEN** a library keeps an object in a test variable on the server, and the client's test ends, followed by the next request of the session
 - **THEN** the server no longer holds the object, and it was dropped in the thread that runs the keywords
+
+### Requirement: A server with one execution for all sessions ignores the scope path
+
+A server that runs the sessions of several clients in one Robot Framework execution, started with `--no-session-processes`, SHALL ignore `scope` and run every request in the frames as they are. Its variables last as long as before this change: until the server stops.
+
+#### Scenario: A test variable with one execution for all sessions
+
+- **WHEN** the server runs with `--no-session-processes`, a remote keyword sets a test variable in the client's test `First`, and another remote keyword reads it in the next test `Second` of the same session
+- **THEN** the read in `Second` gives the value

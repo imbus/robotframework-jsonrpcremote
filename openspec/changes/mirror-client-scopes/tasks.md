@@ -1,6 +1,6 @@
 # Tasks
 
-This change starts once the server runs a Robot Framework process per session; the scope path of the object requests also needs `add-remote-object-access`. Every new test is run against a copy of the package without the part of the change that it covers, and must fail there. The task names that copy.
+This change builds on `add-session-processes`, which runs each session in a Robot Framework process of its own, and for the scope path of the object requests on `add-remote-object-access`; both are archived. Every new test is run against a copy of the package without the part of the change that it covers, and must fail there. The task names that copy.
 
 The tests use a library `atests/libraries/ScopesLib.py` with the keywords `Set Variable In Scope` (name, value, scope: `LOCAL`, `TEST`, `SUITE`, `SUITES` or `GLOBAL`), `Read Variable` (name, giving `None` when there is none), `Names` (`${SUITE NAME}` and `${TEST NAME}` on the server), and `Keep Object In Test Variable` with `Live Objects`, whose objects count their deletions in `__del__` and record the thread they were deleted in.
 
@@ -20,7 +20,7 @@ The tests use a library `atests/libraries/ScopesLib.py` with the keywords `Set V
 
 ## 2. The server follows the path
 
-- [ ] 2.1 In the session's process, make a `VariableScopes` of its own with the server's global variables and set it as `namespace.variables`. Before each request with `scope`, follow the path as design decision 4 gives it: end the frames below the common prefix innermost first and empty each, start the new ones, and set `${SUITE NAME}` and `${TEST NAME}`. At the end of the session, end and empty all frames in the runner thread, before the libraries are finalized (design decision 5). In `tests/server/test_runner.py`, add:
+- [ ] 2.1 In the session's process, make a `VariableScopes` of its own with the server's global variables and set it as `namespace.variables`. Before each request with `scope`, follow the path as design decision 4 gives it: end the frames below the common prefix innermost first and empty each, start the new ones, and set `${SUITE NAME}` and `${TEST NAME}`. At the end of the session, end and empty all frames in the runner thread, before the libraries are finalized (design decision 5). Follow the path only when the endpoint does not state `shared_execution`; a server with `--no-session-processes` ignores it (design decision 1). In `tests/server/test_runner.py`, add:
   - `test_a_test_variable_ends_with_the_clients_test`;
   - `test_a_local_variable_ends_with_the_clients_user_keyword`;
   - `test_a_suite_variable_ends_with_the_clients_suite`, with two sibling suites;
@@ -29,10 +29,11 @@ The tests use a library `atests/libraries/ScopesLib.py` with the keywords `Set V
   - `test_a_request_without_a_scope_runs_in_the_frames_as_they_are`;
   - `test_ended_scopes_are_emptied_in_the_runner_thread`, with the garbage collector turned off, where the objects of `ScopesLib` are deleted as soon as their scope ends, in the runner thread;
   - `test_all_frames_end_with_the_session`, also for a global variable;
-  - `test_following_the_path_works_on_every_supported_robot_framework_version`, run by the test matrix.
+  - `test_following_the_path_works_on_every_supported_robot_framework_version`, run by the test matrix;
+  - `test_a_server_with_one_execution_for_all_sessions_ignores_the_scope_path`, in `tests/server/test_session_processes.py`, against a server with `--no-session-processes`.
 
-  Verify the failures in copies that nest the client's frames in the internal test, that do not empty ended scopes, that end frames outermost first, and that keep the frames past the session.
-- [ ] 2.2 Update `docs/src/content/docs/guides/sessions.mdx` with how variable scopes behave on the server, that they end with the session, and what that means with `rpc_scope=TEST`. List it in `docs/src/content/docs/roadmap.mdx`. Review the implementation against the pages.
+  Verify the failures in copies that nest the client's frames in the internal test, that do not empty ended scopes, that end frames outermost first, that keep the frames past the session, and that follow the path also with `shared_execution`.
+- [ ] 2.2 Update `docs/src/content/docs/guides/sessions.mdx` with how variable scopes behave on the server, that they end with the session, what that means with `rpc_scope=TEST`, and that a server with `--no-session-processes` does not follow them. List it in `docs/src/content/docs/roadmap.mdx`. Review the implementation against the pages.
 - [ ] 2.3 Add `atests/library/scopes.robot`, which starts a server of its own with `ScopesLib` and imports it with `rpc_scope=GLOBAL`, with these tests:
   - `A Test Variable Of The Server Ends With The Test`, over two tests;
   - `A Local Variable Of The Server Ends With The User Keyword`;
@@ -40,7 +41,7 @@ The tests use a library `atests/libraries/ScopesLib.py` with the keywords `Set V
   - `The Server Knows The Names Of The Test And The Suite`;
   - `Objects In An Ended Test Variable Are Gone At The Next Request`, with `Live Objects`.
 
-  Add `atests/library/scopes_test_session.robot` with `rpc_scope=TEST` and `A Global Variable Of The Server Ends With The Session`. Verify that each test fails against the code without this change, and in the copy of 2.1 that its behavior comes from.
+  Add `atests/library/scopes_test_session.robot` with `rpc_scope=TEST` and `A Global Variable Of The Server Ends With The Session`, and `atests/library/scopes_one_execution.robot`, whose server runs with `session_processes=${False}`, with `A Server With One Execution For All Sessions Ignores The Scopes`. Verify that each test fails against the code without this change, and in the copy of 2.1 that its behavior comes from.
 
 ## 3. Integration checks
 
@@ -51,4 +52,4 @@ The tests use a library `atests/libraries/ScopesLib.py` with the keywords `Set V
 ## Workflow follow-up
 
 - Run PlatynUI's BareMetal library behind the server and check that a root set with `Set Root` and the default scope `LOCAL` in one test is no longer the root in the next, and that `scope=TEST` ends with the test.
-- Archive the change after the change that brings a Robot Framework process per session is archived.
+- Archive the change once CI passes on Linux, macOS and Windows.
