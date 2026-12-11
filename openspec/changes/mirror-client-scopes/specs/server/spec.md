@@ -63,6 +63,15 @@ For each `robot/start_scope` and `robot/end_scope`, the server SHALL call the li
 - **WHEN** a library has a listener of API version 2 with `end_test`, and the client reports the end of a test with the status `PASS`
 - **THEN** the listener's `end_test` gets the name of the test and attributes with the status `PASS`
 
+### Requirement: A failing listener reaches the client as an execution error
+
+The server SHALL send the warnings and errors that Robot Framework logs while the server handles `robot/start_scope` or `robot/end_scope`, such as the failure of a library's listener, to the client that sent the report, with `robot/log`, before it answers the report.
+
+#### Scenario: A listener raises in end_test
+
+- **WHEN** a library's listener raises `RuntimeError("cleanup failed")` in `end_test`, and the client reports the end of a test
+- **THEN** the execution errors of the client's run hold an error that names the listener's `end_test` and `cleanup failed`
+
 ### Requirement: The server's scopes start and end with the session
 
 Each session SHALL start with no scopes of the client on the server and SHALL end all of them when its connection ends, in the thread that runs the keywords, before the libraries of the session are finalized, so that no variable set by a library outlives its session.

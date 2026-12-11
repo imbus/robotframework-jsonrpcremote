@@ -69,7 +69,7 @@ Alternatives, all rejected by the maintainer:
 
 ### 3. A report carries what a listener needs, from the client's model objects
 
-From the client's listener objects, a start carries `kind`, the `id` of the result, `name`, `full_name`, `doc`, `tags`, `source` and `lineno`; a keyword also carries `args` as written in the data and its `type`, `KEYWORD`, `SETUP` or `TEARDOWN`. An end carries `kind`, `id`, `status`, `message`, `start_time` and `end_time`.
+From the client's listener objects, a start carries `kind`, the `id` of the result, `name`, `full_name`, `doc`, `tags`, `source` and `lineno`; a keyword also carries `args` and `assign` as written in the data, its `owner`, the resource file or suite that defines it, and its `type`, `KEYWORD`, `SETUP` or `TEARDOWN`. An end carries `kind`, `id`, `status`, `message`, `start_time` and `end_time`. These are what listeners of both versions get from Robot Framework for a user keyword: version 2 names the owner `libname`.
 
 Why the result's `id`: it identifies one call, not one keyword, so the second call of the same user keyword in a loop is a new scope, as Robot Framework gives it a new variable scope. The server keys its stack of scopes by it.
 
@@ -100,6 +100,10 @@ For each report, after the variable scopes, the runner builds Robot Framework's 
 The server's own hook listener hears these events as well; it reacts only to the internal keyword of `InternalRunner`. The ids of the model objects are those of the server's model, not the client's: Robot Framework derives them from the position in the parent, which the server does not rebuild. For the same reason a suite has no children on the server: a listener of version 2 gets empty `suites` and `tests`, `totaltests` 0 and empty `statistics`, which Robot Framework computes from the children.
 
 The client reports the end of a test or suite before it ends a session with `rpc_scope=TEST` or `SUITE` at that end, so that the listener hears the real end and not the end of the session.
+
+Robot Framework calls listeners of version 2 and 3 alike from `Output`, so the server does nothing of its own for version 2.
+
+A listener that raises does not fail the report: Robot Framework catches it and logs `Calling method '...' of listener '...' failed: ...` as an error, through `LOGGER`, which gives it to the `message` hook of listeners, not to `log_message`. The server's hook listener gets a `message` method that sends warnings and errors that arise while a report is handled to the reporting client with `robot/log`, as `log_message` does for a keyword call. The client gets them while it waits for the answer, on the session's worker thread, and writes them from its log sink right after the answer, on the test thread, where Robot Framework shows warnings and errors as execution errors, as it does for a local library listener. Alternative: leave them in the server's log only; then a failing listener would go unseen in the client's run. Rejected by the maintainer.
 
 ### 7. Scopes end with the session
 

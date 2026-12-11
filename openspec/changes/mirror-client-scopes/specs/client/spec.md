@@ -34,6 +34,11 @@ When the server states `client_scopes` as `true` and the import argument `rpc_cl
 - **WHEN** a library is imported with `rpc_scope=TEST` from a server that states `client_scopes`, and a test ends
 - **THEN** the session gets the end of the test with the test's status before the client ends the session
 
+#### Scenario: Messages that arrive with a report
+
+- **WHEN** the server sends an error with `robot/log` while it handles the report of the end of a test
+- **THEN** the client writes it after the answer, and it shows in the execution errors of the run, as an error of a local library listener does
+
 #### Scenario: A server that does not offer it
 
 - **WHEN** the server states no `client_scopes`

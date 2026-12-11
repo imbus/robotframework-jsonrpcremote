@@ -2,7 +2,7 @@
 
 ### Requirement: The client reports a scope's start with `robot/start_scope`
 
-The protocol SHALL define the request `robot/start_scope` from the client to the server, for the start of a suite, test or user keyword of the client's run. Its params SHALL have `kind`, one of `suite`, `test` and `keyword`, `id`, the id of its result in Robot Framework, and `name`, and optionally `full_name`, `doc`, `tags`, `source` and `lineno`; a keyword SHALL also have `args`, as written, and `type`, one of `KEYWORD`, `SETUP` and `TEARDOWN`. The result SHALL be empty.
+The protocol SHALL define the request `robot/start_scope` from the client to the server, for the start of a suite, test or user keyword of the client's run. Its params SHALL have `kind`, one of `suite`, `test` and `keyword`, `id`, the id of its result in Robot Framework, and `name`, and optionally `full_name`, `doc`, `tags`, `source` and `lineno`; a keyword SHALL also have `args` and `assign`, as written, `owner`, and `type`, one of `KEYWORD`, `SETUP` and `TEARDOWN`. The result SHALL be empty.
 
 #### Scenario: A test starts
 
@@ -11,8 +11,8 @@ The protocol SHALL define the request `robot/start_scope` from the client to the
 
 #### Scenario: A user keyword starts
 
-- **WHEN** the client reports the start of the user keyword `Login` called as `Login    ${user}` in a test setup
-- **THEN** the params have `kind` `keyword`, `name` `Login`, `args` `["${user}"]` and `type` `SETUP`
+- **WHEN** the client reports the start of the user keyword `Login` of the resource file `common`, called as `${ok}=    Login    ${user}` in a test setup
+- **THEN** the params have `kind` `keyword`, `name` `Login`, `owner` `common`, `args` `["${user}"]`, `assign` `["${ok}="]` and `type` `SETUP`
 
 ### Requirement: The client reports a scope's end with `robot/end_scope`
 

@@ -6,7 +6,7 @@ The Robot tests use a library `atests/libraries/ScopesLib.py` with the keywords 
 
 ## 1. The protocol
 
-- [ ] 1.1 In `packages/protocol/src/robot_jsonrpcremote_protocol/__init__.py`, add the requests `robot/start_scope` and `robot/end_scope` to the server definition, with `StartScopeParams` and `EndScopeParams` (design decision 3), and the optional field `client_scopes` to `ServerCapabilities`. In `tests/protocol/test_protocol.py`, add `test_start_scope_params_read_and_write_as_json`, `test_end_scope_params_read_and_write_as_json`, `test_scope_reports_are_requests_of_the_server`, `test_server_capabilities_read_client_scopes` and `test_server_capabilities_without_client_scopes_read_none`, for the three protocol requirements. Update `docs/src/content/docs/reference/protocol.mdx` with the requests and the field, and review the protocol package against it. No Robot test: the requests show in Robot Framework only through the client and server of groups 2 to 4. Verify the failures in copies without the requests, with notifications instead, and without the field.
+- [ ] 1.1 In `packages/protocol/src/robot_jsonrpcremote_protocol/__init__.py`, add the requests `robot/start_scope` and `robot/end_scope` to the server definition, with `StartScopeParams` and `EndScopeParams`, including `owner` and `assign` of a keyword (design decision 3), and the optional field `client_scopes` to `ServerCapabilities`. In `tests/protocol/test_protocol.py`, add `test_start_scope_params_read_and_write_as_json`, `test_end_scope_params_read_and_write_as_json`, `test_scope_reports_are_requests_of_the_server`, `test_server_capabilities_read_client_scopes` and `test_server_capabilities_without_client_scopes_read_none`, for the three protocol requirements. Update `docs/src/content/docs/reference/protocol.mdx` with the requests and the field, and review the protocol package against it. No Robot test: the requests show in Robot Framework only through the client and server of groups 2 to 4. Verify the failures in copies without the requests, with notifications instead, and without the field.
 
 ## 2. The client reports its scopes
 
@@ -15,7 +15,8 @@ The Robot tests use a library `atests/libraries/ScopesLib.py` with the keywords 
   - `test_calls_in_a_loop_are_reported_with_their_own_ids`;
   - `test_library_keywords_and_control_structures_are_not_reported`;
   - `test_the_end_of_a_failed_test_carries_its_status_and_message`;
-  - `test_a_start_carries_the_tags_the_arguments_and_the_type`;
+  - `test_a_start_carries_the_tags_the_arguments_the_assignment_the_owner_and_the_type`;
+  - `test_messages_that_arrive_with_a_report_are_written_after_it`, which a fake server sends while it answers a report, and which show as execution errors;
   - `test_the_client_waits_for_the_answer_to_a_report`, with a fake server that answers the end of a test after one second;
   - `test_nothing_is_reported_to_a_server_that_does_not_offer_it`;
   - `test_nothing_is_reported_with_rpc_client_scopes_off`;
@@ -62,9 +63,10 @@ The Robot tests use a library `atests/libraries/ScopesLib.py` with the keywords 
   - `test_a_listener_hears_nested_suites_in_order`, `start_suite` from the outside in and `end_suite` from the inside out;
   - `test_a_listener_hears_the_type_of_a_setup_and_a_teardown_keyword`;
   - `test_a_listener_hears_the_statuses_skip_and_not_run`;
-  - `test_a_listener_that_fails_does_not_fail_the_report`, which is answered, and the next report works.
+  - `test_a_listener_that_fails_does_not_fail_the_report`, which is answered, and the next report works;
+  - `test_the_failure_of_a_listener_is_sent_to_the_reporting_client`, as `robot/log` at level `ERROR` before the answer, through a `message` method of the hook listener.
 
-  Verify the failures in copies that do not call the listeners, that answer before the listeners return, that leave the status out, that end the scopes at the end of the session without calling the listeners, that reverse the order of nested suites, that leave the type out, and that let a failing listener fail the report.
+  Verify the failures in copies that do not call the listeners, that answer before the listeners return, that leave the status out, that end the scopes at the end of the session without calling the listeners, that reverse the order of nested suites, that leave the type out, that let a failing listener fail the report, and that keep the failure in the server's log only.
 - [ ] 4.2 Add to `atests/library/scopes.robot`, with `ScopesLib` and `ScopesV2Lib`:
   - `The Listener Of A Remote Library Hears The End Of A Failed Test`, over a test that fails on purpose and is expected to;
   - `The Listener Of A Remote Library Hears A User Keyword With Its Arguments`;
@@ -73,10 +75,11 @@ The Robot tests use a library `atests/libraries/ScopesLib.py` with the keywords 
   - `The Listener Hears The Start And End Of Nested Suites`, with child suites under `atests/library/scopes/`;
   - `The Listener Cleans Up Before The Next Suite Starts`, with a listener that removes a file in `end_suite` and a sibling suite that checks it is gone;
   - `The End Of A Test Comes After Its Teardown`, and `A Test That Fails In Its Teardown Ends With FAIL`;
-  - `The Listener Hears A Skipped Test As SKIP`.
+  - `The Listener Hears A Skipped Test As SKIP`;
+  - `A Failing Listener Of A Remote Library Shows As An Execution Error`, with a nested run whose execution errors name the listener and its message.
 
   Add `atests/library/scopes_rpc_scope.robot` with `The Listener Hears The Real End Of A Test With rpc_scope=TEST` and `The Listener Hears The Real End Of A Suite With rpc_scope=SUITE`, where the status is the test's and not the end of the session; and `atests/library/scopes_two_libraries.robot`, where two remote libraries with listeners, each in a session of its own, both hear the end of a test. Verify that each test fails against the code without this change, and in the copy of 4.1 or 2.1 that its behavior comes from.
-- [ ] 4.3 Update `docs/src/content/docs/guides/sessions.mdx` with how library listeners behave on the server, which events they get and which not, and that a change of a result does not reach the client. Review the implementation against the page.
+- [ ] 4.3 Update `docs/src/content/docs/guides/sessions.mdx` with how library listeners behave on the server, of both versions, which events they get and which not, that a failing listener shows as an execution error, and that a change of a result does not reach the client. Review the implementation against the page.
 
 ## 5. The offer and the switches
 
