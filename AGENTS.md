@@ -67,7 +67,7 @@ All commands run inside the project environment via `uv run` (or after activatin
 - `npm ci` and `npm run build` in `docs/`
 	- Install and build the documentation site; the build fails on broken internal links. `npm run dev` serves it locally.
 - `uv run --all-packages pytest tests/docs/test_docs_examples.py`
-	- Run the examples of the site against the current code, with the commands of their pages; the container example runs only where docker can run Linux containers.
+	- Run the examples of the site against the current code, with the commands of their pages; the container image of the page "Server in a container" is documented, not run.
 
 ## Commits and Pull Requests
 

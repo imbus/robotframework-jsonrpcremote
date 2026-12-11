@@ -20,10 +20,8 @@ in the repository.
 
 <Code code={dockerfile} lang="dockerfile" title="Dockerfile" />
 
-- `PACKAGES` is what pip installs: the server from PyPI by default. The CI of
-  this site passes the wheels of the current code instead. In an image of your
-  own, `RUN pip install robotframework-jsonrpcremote-server` and the
-  dependencies of your libraries are enough.
+- `pip install` puts the server into the image, from PyPI. The dependencies of
+  your libraries go into the same command.
 - `COPY` puts the library into the image, and `--pythonpath` makes it
   importable. A library that is a package can be installed with pip instead.
 - `--bind 0.0.0.0` makes the server listen on all interfaces of the container.

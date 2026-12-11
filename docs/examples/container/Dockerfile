@@ -1,9 +1,7 @@
 FROM python:3.13-slim
 
-# What pip installs: the server from PyPI by default. The test of the examples
-# passes the wheels of the current code instead, from the build context.
-ARG PACKAGES=robotframework-jsonrpcremote-server
-RUN --mount=type=bind,target=/context pip install --no-cache-dir ${PACKAGES}
+# The server, with the dependencies of the library if it has any.
+RUN pip install --no-cache-dir robotframework-jsonrpcremote-server
 
 WORKDIR /libraries
 COPY MyLibrary.py .
