@@ -84,7 +84,8 @@ def _server(folder: Path, log: Path, *command: str, listening: Callable[[], bool
             env=_environment(),
         )
     try:
-        deadline = time.monotonic() + 10
+        # A runner of CI under load can take long to start a server; one that exits fails at once.
+        deadline = time.monotonic() + 60
         while not listening():
             if process.poll() is not None or time.monotonic() > deadline:
                 pytest.fail(f"{command[0]} did not start:\n{log.read_text(errors='replace')}")
