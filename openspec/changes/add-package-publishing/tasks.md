@@ -16,13 +16,14 @@
 - [x] 1.2 Pin the own packages exactly (design decision 2):
   - In `pyproject.toml` and `packages/server/pyproject.toml`, require `jsonrpcpeer==0.2.0` and `robotframework-jsonrpcremote-protocol==0.2.0`.
   - In `packages/protocol/pyproject.toml`, put the dependencies on one line each, and require `jsonrpcpeer==0.2.0`.
-  - Add three entries to `[tool.commitizen] version_files`, one per file: `<file>:^    "(jsonrpcpeer|robotframework-jsonrpcremote-protocol)==`.
+  - In `pyproject.toml`, put the extra `server` on its own line, and require `robotframework-jsonrpcremote-server==0.2.0` (added after the first dev build).
+  - Add three entries to `[tool.commitizen] version_files`, one per file: `<file>:^    "(jsonrpcpeer|robotframework-jsonrpcremote-(protocol|server))==`.
   - Verify:
     - `uv lock --check` passes; the pins change nothing in `uv.lock`.
     - `uv sync --all-extras --all-packages --dev` succeeds.
     - In a clone of the repository with these edits committed locally, `uv run cz bump --version-files-only --devrelease 1 --allow-no-commit --yes` changes every pin to the new version and leaves `robotframework>=7.2` and `typing_extensions>=4.13.0` as they are.
-- [x] 1.3 Add `tests/test_packaging.py::test_the_packages_share_one_version_and_pin_each_other_to_it`: the four `project.version` values are equal, and every dependency of a package on one of the four is `==` that version. Also add `tests/test_packaging.py::test_every_pin_is_updated_by_cz_bump`: every pin line of a file is selected by a `version_files` regex of that file, matched line by line with `re.search` as commitizen matches it.
-  - Counter-checks: dropping the `==0.2.0` of one pin makes the first test fail. Removing the `version_files` entry of `packages/server/pyproject.toml` makes the second fail.
+- [x] 1.3 Add `tests/test_packaging.py::test_the_packages_share_one_version_and_pin_each_other_to_it`: the four `project.version` values are equal, and every dependency of a package on one of the four, in an extra too, is `==` that version. Also add `tests/test_packaging.py::test_every_pin_is_updated_by_cz_bump`: every pin line of a file is selected by a `version_files` regex of that file, matched line by line with `re.search` as commitizen matches it.
+  - Counter-checks: dropping the `==0.2.0` of one pin, or of the extra `server`, makes the first test fail. Removing the `version_files` entry of `packages/server/pyproject.toml`, or the server from the regex of `pyproject.toml`, makes the second fail.
   - No Robot test: package metadata cannot be observed from Robot Framework.
 
 ## 2. Build in CI

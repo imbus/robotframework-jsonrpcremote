@@ -62,11 +62,18 @@ def _load(pyproject: str) -> dict[str, Any]:
 
 
 def _own_dependencies() -> dict[str, list[str]]:
-    """The dependencies of each package on one of the four packages, as written."""
+    """The dependencies of each package on one of the four packages, its extras included, as written."""
     projects = {pyproject: _load(pyproject)["project"] for pyproject in PYPROJECTS}
     names = {_normalize(project["name"]) for project in projects.values()}
     return {
-        pyproject: [dependency for dependency in project.get("dependencies", []) if _distribution(dependency) in names]
+        pyproject: [
+            dependency
+            for dependency in [
+                *project.get("dependencies", []),
+                *(extra for extras in project.get("optional-dependencies", {}).values() for extra in extras),
+            ]
+            if _distribution(dependency) in names
+        ]
         for pyproject, project in projects.items()
     }
 
@@ -92,8 +99,9 @@ def test_the_packages_share_one_version_and_pin_each_other_to_it() -> None:
     version = versions["pyproject.toml"]
 
     own_dependencies = _own_dependencies()
-    # The client and the server depend on the peer and the protocol, the protocol on the peer.
-    assert sum(len(dependencies) for dependencies in own_dependencies.values()) == 5
+    # The client and the server depend on the peer and the protocol, the protocol on the peer, and the client's extra
+    # `server` on the server.
+    assert sum(len(dependencies) for dependencies in own_dependencies.values()) == 6
     not_pinned = [
         f"{pyproject}: {dependency}"
         for pyproject, dependencies in own_dependencies.items()

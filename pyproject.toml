@@ -47,7 +47,9 @@ Issues = "https://github.com/imbus/robotframework-jsonrpcremote/issues"
 Documentation = "https://imbus.github.io/robotframework-jsonrpcremote/"
 
 [project.optional-dependencies]
-server = ["robotframework-jsonrpcremote-server"]
+server = [
+    "robotframework-jsonrpcremote-server==0.2.0",
+]
 
 
 [build-system]
@@ -221,9 +223,9 @@ version_files = [
     "packages/server/pyproject.toml:^version",
     "packages/server/src/robot_jsonrpcremote_server/__version__.py",
     # The four packages pin each other to exactly this version; these entries update the pins.
-    'pyproject.toml:^    "(jsonrpcpeer|robotframework-jsonrpcremote-protocol)==',
-    'packages/protocol/pyproject.toml:^    "(jsonrpcpeer|robotframework-jsonrpcremote-protocol)==',
-    'packages/server/pyproject.toml:^    "(jsonrpcpeer|robotframework-jsonrpcremote-protocol)==',
+    'pyproject.toml:^    "(jsonrpcpeer|robotframework-jsonrpcremote-(protocol|server))==',
+    'packages/protocol/pyproject.toml:^    "(jsonrpcpeer|robotframework-jsonrpcremote-(protocol|server))==',
+    'packages/server/pyproject.toml:^    "(jsonrpcpeer|robotframework-jsonrpcremote-(protocol|server))==',
 ]
 # Keep uv.lock in sync with the bumped package versions and include it in the
 # release commit (pre_bump_hooks run after version files are updated, before the
