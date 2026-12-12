@@ -79,7 +79,7 @@ dev = [
     "pyright>=1.1.409",
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
-    "robotcode[runner]>=2.1.0",
+    "robotcode[runner,repl,analyze]>=2.8.0",
     "robotframework-robocop>=7.0.0",
     "ruff>=0.14.9",
     "simple-robot-jsonrpcserver",
