@@ -151,6 +151,13 @@ This project is a [uv](https://github.com/astral-sh/uv) workspace (monorepo). Al
 
    `uv sync` creates a `.venv` and installs the client, all workspace packages (`packages/*`), the example server, and the development tools (pytest, ruff, mypy, robotcode, robocop, pre-commit, commitizen, ...). Prefix commands with `uv run` to run them inside that environment, or activate it with `source .venv/bin/activate`.
 
+   **On Windows**, turn on the Developer Mode first (Settings → System → For developers) and clone with symbolic links turned on:
+   ```powershell
+   git clone -c core.symlinks=true git@github.com:imbus/robotframework-jsonrpcremote.git
+   ```
+
+   The repository holds symbolic links: the skills of AI agents in `.claude/skills/` link to `.agents/skills/`. Windows lets a user without administrator rights create symbolic links only in the Developer Mode, and Git for Windows checks them out only with `core.symlinks` on, which its installer turns off by default. Without them, each link becomes a small text file with the path of its target, and Claude Code does not find the skills. The code and the tests do not use the links. To fix a clone made without them, see [Troubleshooting Development Setup](#troubleshooting-development-setup).
+
 3. **Install the packages of the example server in Node.js:**
    ```bash
    cd examples/node-robot-jsonrpcserver
@@ -395,6 +402,13 @@ A good PR description:
 
 4. **VS Code reports type errors that `uv run mypy` does not:**
    - The Mypy extension brings its own, older `mypy` by default. Set `"mypy-type-checker.importStrategy": "fromEnvironment"` in your settings, so that it uses the one in `.venv`.
+
+5. **On Windows, the folders in `.claude/skills/` are text files with a path, and Claude Code does not find the skills:**
+   - The clone was made without symbolic links. Turn on the Developer Mode (Settings → System → For developers), then turn the links on for the clone and check them out again:
+     ```powershell
+     git config core.symlinks true
+     git checkout -- .claude/skills
+     ```
 
 ### Improving The Documentation
 
