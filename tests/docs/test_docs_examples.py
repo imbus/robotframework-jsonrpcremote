@@ -223,6 +223,14 @@ def test_rpc_scope(tmp_path: Path) -> None:
     assert code == 0, _failed(result)
 
 
+def test_scopes(tmp_path: Path) -> None:
+    folder = _EXAMPLES / "scopes"
+    with _server(folder, tmp_path / "server.txt", "robot-jsonrpcremote-server", "--pythonpath", ".", "Workspace"):
+        code, result = _robot(folder, tmp_path, "workspace.robot")
+
+    assert code == 0, _failed(result)
+
+
 def test_several_libraries(tmp_path: Path) -> None:
     folder = _EXAMPLES / "several-libraries"
     # One server for both libraries.

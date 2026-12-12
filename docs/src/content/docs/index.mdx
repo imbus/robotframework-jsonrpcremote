@@ -52,6 +52,16 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 		detected, and connect retry waits for a server that is not reachable
 		yet.
 	</Card>
+	<Card title="A process for each session" icon="laptop">
+		The server runs the session of each client in a process of its own, so
+		clients do not wait for each other and share no library instance or
+		state.
+	</Card>
+	<Card title="Scopes and listeners, as locally" icon="approve-check">
+		A variable that a remote library sets for a test ends with the test, and
+		its listener hears the start and the end of the suites, tests and user
+		keywords of the client.
+	</Card>
 </CardGrid>
 
 JsonRpcRemote is in pre-alpha: [Status and roadmap](/robotframework-jsonrpcremote/roadmap/)

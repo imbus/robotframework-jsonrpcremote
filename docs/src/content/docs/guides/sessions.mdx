@@ -6,6 +6,8 @@ description: How long a connection to the server and the remote library instance
 import { Code } from '@astrojs/starlight/components';
 import library from '../../../../examples/rpc-scope/Counter.py?raw';
 import suite from '../../../../examples/rpc-scope/counter.robot?raw';
+import workspace from '../../../../examples/scopes/Workspace.py?raw';
+import workspaceSuite from '../../../../examples/scopes/workspace.robot?raw';
 
 A session is a connection to the server together with the remote library that
 the server imported for it. The `rpc_scope` argument of `JsonRpcRemote` sets
@@ -99,9 +101,30 @@ its status, changes it on the server only.
 
 When a listener on the server fails, the error appears in the execution errors
 of the client's run, as for a local listener. When a session ends while scopes
-of the client are still open, such as when the connection ends during a test,
-the listeners hear their end with the status `FAIL` and the message
-`The session of the client ended before this scope.`
+of the client are still open, such as when the connection ends during a test or
+the server stops, the listeners hear their end with the status `FAIL` and the
+message `The session of the client ended before this scope.`
+
+### Example: a test variable and a listener
+
+The library keeps the project of a test in a test variable on the server and,
+as its own listener, closes the documents of a test when the test ends:
+
+<Code code={workspace} lang="python" title="Workspace.py" />
+
+Both tests run in one session, with one instance of the library, and still the
+second test finds neither the project nor the document of the first:
+
+<Code code={workspaceSuite} lang="text" title="workspace.robot" />
+
+With `rpc_client_scopes=False` in the import, the second test would fail: the
+project and the document of the first test would still be there.
+
+Start the server with `robot-jsonrpcremote-server --pythonpath . Workspace` and
+run the suite, as in [Getting started](/robotframework-jsonrpcremote/getting-started/).
+The files are in
+[`docs/examples/scopes`](https://github.com/imbus/robotframework-jsonrpcremote/tree/main/docs/examples/scopes)
+in the repository.
 
 ### When the server does not follow them
 

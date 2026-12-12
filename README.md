@@ -17,6 +17,8 @@ A modern alternative to Robot Framework's [Remote library](https://robotframewor
 *   **Several libraries on one server**, which a suite imports by name.
 *   **Library arguments from the suite**, converted on the server.
 *   **Sessions** per test, suite or run, **detection of lost connections** and **connect retry**.
+*   **A process for each session:** the server runs the session of each client in a process of its own, so clients do not wait for each other and share no library instance or state.
+*   **Scopes and listeners, as locally:** a variable that a remote library sets for a test ends with the client's test, and the library's listener hears the start and the end of the client's suites, tests and user keywords.
 *   **Failures and timeouts:** continuable, fatal and skipped failures with the type and traceback of the error, and keyword timeouts with cancellation, including the test and keyword timeouts of Robot Framework.
 *   **Dependency isolation:** libraries run in a process or container of their own, for example as a sidecar next to the tests.
 
@@ -68,7 +70,7 @@ Greet Returns A Greeting
     Should Be Equal    ${greeting}    Hello, World!
 ```
 
-[Getting started](https://imbus.github.io/robotframework-jsonrpcremote/getting-started/) runs this example step by step. The guides cover the transports, sessions, failures of remote keywords, lost connections and connect retry, the server in a container, and several libraries on one server.
+[Getting started](https://imbus.github.io/robotframework-jsonrpcremote/getting-started/) runs this example step by step. The guides cover the transports, sessions, values and types, failures of remote keywords, lost connections and connect retry, the server in a container, and several libraries on one server.
 
 ## Contributing
 

@@ -34,6 +34,7 @@ Instead of connecting over TCP, the client can also start the server itself and 
 ## More
 
 *   [Server options](https://imbus.github.io/robotframework-jsonrpcremote/reference/server/): all options and environment variables, and how the server starts and stops.
+*   [Sessions and rpc_scope](https://imbus.github.io/robotframework-jsonrpcremote/guides/sessions/): how long a session lasts, and how the server follows the suites, tests and user keywords of the client with the variables and the listeners of its libraries.
 *   [Transports](https://imbus.github.io/robotframework-jsonrpcremote/guides/transports/), [several libraries on one server](https://imbus.github.io/robotframework-jsonrpcremote/guides/several-libraries/) and [the server in a container](https://imbus.github.io/robotframework-jsonrpcremote/guides/container/).
 
 ## License

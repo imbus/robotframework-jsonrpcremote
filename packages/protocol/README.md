@@ -11,21 +11,27 @@ This package defines the **JSON-RPC 2.0** protocol between the client library `J
 *   **Framing:** each message is a `Content-Length` header, an empty line and the JSON content, as in the Language Server Protocol.
 *   **Methods:**
 
-    | Method                   | Type         | Sent by |
-    | :----------------------- | :----------- | :------ |
-    | `robot/initialize`       | request      | client  |
-    | `robot/initialized`      | notification | client  |
-    | `robot/import_library`   | request      | client  |
-    | `robot/run_keyword`      | request      | client  |
-    | `robot/set_log_level`    | notification | client  |
-    | `robot/log`              | notification | server  |
-    | `robot/finalize_library` | request      | client  |
-    | `robot/shutdown`         | request      | client  |
-    | `robot/exit`             | notification | client  |
+    | Method                     | Type         | Sent by |
+    | :------------------------- | :----------- | :------ |
+    | `robot/initialize`         | request      | client  |
+    | `robot/initialized`        | notification | client  |
+    | `robot/import_library`     | request      | client  |
+    | `robot/run_keyword`        | request      | client  |
+    | `robot/set_log_level`      | notification | client  |
+    | `robot/release_references` | notification | client  |
+    | `robot/get_attribute`      | request      | client  |
+    | `robot/call_method`        | request      | client  |
+    | `robot/operation`          | request      | client  |
+    | `robot/start_scope`        | request      | client  |
+    | `robot/end_scope`          | request      | client  |
+    | `robot/log`                | notification | server  |
+    | `robot/finalize_library`   | request      | client  |
+    | `robot/shutdown`           | request      | client  |
+    | `robot/exit`               | notification | client  |
 
     `robot/trace` is defined but not used yet.
-*   **Flow:** the client initializes the connection, imports one library and gets a token and the library definition, runs keywords with the token while the server sends log messages, and finally finalizes the library, shuts down and exits.
-*   **Values:** keyword arguments, return values and argument defaults are JSON values; the protocol is language-agnostic by design. In addition, the Python implementation sends Python objects as pickles, which travel unchanged between Python peers; for now it does so for every value that is not a JSON scalar. Conventions that let other languages read these values are planned.
+*   **Flow:** the client initializes the connection, imports one library and gets a token and the library definition, runs keywords with the token while the server sends log messages, and finally finalizes the library, shuts down and exits. An object that cannot travel as a value stays on the server as a reference, which the client uses with the object requests and releases when the suite no longer reaches it. To a server that offers it, the client reports the start and the end of its suites, tests and user keywords.
+*   **Values:** keyword arguments, return values and argument defaults are JSON values; the protocol is language-agnostic by design. A value of a class travels in a JSON form of its own where the keyword declares its type, and otherwise names its type in the key `__type__`. Between Python peers that agree on it in `robot/initialize`, a value that JSON cannot hold travels as a pickle.
 
 ## Usage
 
@@ -43,7 +49,8 @@ class MyServer(ServerEndpoint):
         await self.remote(ClientEndpoint).log(LogParams(message=f"Running {params.name}"))
         return RunKeywordResult(result="done")
 
-    # And the other methods of ServerEndpoint: creating an object fails if one is missing.
+    # And the other abstract methods of ServerEndpoint: creating an object fails if one is missing. The object
+    # requests and the reports of the client's scopes have defaults, for a server that offers neither.
 
 
 peer = JsonRpcPeer(reader, writer)

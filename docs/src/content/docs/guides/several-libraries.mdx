@@ -81,6 +81,9 @@ Started with `--no-session-processes`, or with
 Robot Framework execution in its own process. A library with the scope `GLOBAL`
 then has one instance for all clients, for as long as the server runs; see
 [What a new session keeps](/robotframework-jsonrpcremote/guides/sessions/#what-a-new-session-keeps).
+The server does not follow the scopes of the clients there: a variable that a
+library sets lasts until the server stops; see
+[When the server does not follow them](/robotframework-jsonrpcremote/guides/sessions/#when-the-server-does-not-follow-them).
 Robot Framework runs one keyword at a time, so keywords of different clients
 and libraries run one after another there, and library imports and the cleanup
 at the end of a session wait their turn the same way. A keyword that does not
