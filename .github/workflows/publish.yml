@@ -49,6 +49,8 @@ jobs:
         uses: astral-sh/setup-uv@v10.3.3
         with:
           enable-cache: false
+          # The job checks out nothing on purpose.
+          ignore-empty-workdir: true
 
       # The newest run for a push to main, waited for at most two hours; a run that a newer push starts meanwhile takes
       # its place. An older green run is never taken: it may be an unfinished state between two commits of one piece of

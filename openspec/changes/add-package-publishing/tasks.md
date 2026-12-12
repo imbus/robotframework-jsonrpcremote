@@ -44,7 +44,7 @@
 - [x] 3.1 Add `.github/workflows/publish.yml` (workflow name `publish`) with the job `dev` (design decisions 5 and 7):
   - Triggers: `schedule` with `cron: "23 2 * * *"` and `timezone: "Europe/Berlin"`, and `workflow_dispatch`.
   - Permissions: `actions: read` and `contents: read` at workflow level. At job level, `environment: pypi`, `id-token: write`, the concurrency group `publish-dev` with `cancel-in-progress: false`, and `timeout-minutes: 150`.
-  - Steps: no checkout. `astral-sh/setup-uv@v10.3.3` with `enable-cache: false`. The `gh` steps get `GH_TOKEN: ${{ github.token }}` and `GH_REPO: ${{ github.repository }}`, the latter because there is no checkout.
+  - Steps: no checkout. `astral-sh/setup-uv@v10.3.3` with `enable-cache: false` and `ignore-empty-workdir: true` (added after the first dev build, which warned about the empty working directory). The `gh` steps get `GH_TOKEN: ${{ github.token }}` and `GH_REPO: ${{ github.repository }}`, the latter because there is no checkout.
     1. The search step: find the newest CI run for a push to `main`, wait up to two hours, hand on its id only when it succeeded, and end green otherwise.
     2. Download `dist` with `gh run download`.
     3. End when the root wheel carries no `.dev` version.
