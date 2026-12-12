@@ -270,19 +270,27 @@ uv run robocop format    # format the .robot files
 
 #### Building the Packages
 
-To build the distributable artifacts (wheels and sdists) for the client and all workspace packages, run from the repo root:
+To build the distributable artifacts (wheels and sdists) of the four packages, client, protocol, peer and server, run from the repo root:
 
 ```bash
 uv build --all-packages
 ```
 
-The build output is written to the `dist/` directory.
+The build output is written to the `dist/` directory. The examples under [`examples/`](examples) are no members of the uv workspace, so they are not built: the dev dependencies install `simple-robot-jsonrpcserver` from its folder, and it takes the peer and the protocol from the workspace.
 
 #### Releasing (Maintainers)
 
-Releases are driven by [commitizen](https://commitizen-tools.github.io/commitizen/), which derives the next version from the [Conventional Commits](#commit-messages) made since the last release. The four core packages (client, protocol, peer, server) share a single version: `cz bump` updates the root version, the other package versions, and every `__version__.py` together. The example under [`examples/`](examples) is versioned independently and bumped by hand.
+The `publish` workflow ([`.github/workflows/publish.yml`](.github/workflows/publish.yml)) uploads the four packages to PyPI: every night as a dev build of `main`, and as a release when a version tag is pushed. It builds nothing itself. The job `build` of the [CI workflow](.github/workflows/ci.yml) builds the wheels and sdists in every run and keeps them as the artifact `dist`, and `publish` uploads that artifact of one CI run. The examples are not published.
+
+##### Versions
+
+Releases are driven by [commitizen](https://commitizen-tools.github.io/commitizen/), which derives the next version from the [Conventional Commits](#commit-messages) made since the last release. The four core packages (client, protocol, peer, server) share a single version: `cz bump` updates the root version, the other package versions, every `__version__.py`, and the exact pins with which the packages require each other, such as `jsonrpcpeer==<version>`. The four packages therefore install only together, at one version. The example under [`examples/`](examples) is versioned independently and bumped by hand.
 
 Because the project is still in the `0.x` range (`major_version_zero`), a `feat:` bumps the minor version and a `fix:` bumps the patch version; breaking changes also bump the minor version (not the major).
+
+Between two releases, only CI changes the version. On a commit after a version tag, the job `build` writes the version that the next `cz bump` would create, with the number of commits since the tag as its dev number, such as `0.3.0.dev12`, and commits nothing. After a pre-release such as `0.3.0rc0`, it writes a dev version of the next pre-release of the same phase, `0.3.0rc1.dev12`, so that it sorts after the pre-release. A tagged commit keeps its committed version, and so does a local `uv build`.
+
+##### Releasing a version
 
 Preview the next version and the changelog entry without changing anything:
 
@@ -302,8 +310,42 @@ This updates the version across all core packages, writes/updates [`CHANGELOG.md
 git push --follow-tags
 ```
 
+When the CI run of the tag succeeds, the job `release` of `publish` takes over:
+
+1. It uploads that run's packages to PyPI, the client last.
+2. It creates the GitHub release of the tag, with the eight files and the version's section of `CHANGELOG.md` as notes. An alpha, a beta or a release candidate is marked as a pre-release.
+
+A failed CI run of the tag publishes nothing. If only the GitHub release fails, run the job again: the upload skips the files that PyPI already has.
+
+Do not tag dev versions. They come only from the nightly upload, and the job `release` refuses such a tag.
+
 > [!NOTE]
 > On the very first bump (no tags yet), commitizen asks "Is this the first tag created?" — answer yes. In a non-interactive shell, pass `--yes`.
+
+##### Nightly dev builds
+
+Every night at 02:23 Europe/Berlin, the job `dev` of `publish` takes the newest CI run for a push to `main`. You can also start it by hand: Actions → publish → Run workflow.
+
+- If that run is still going, the job waits for it, at most two hours. A run that a newer push starts meanwhile takes its place.
+- If the run succeeded and built a dev version, its packages go to PyPI, the client last, so that PyPI never offers a client whose pins cannot be met.
+
+There is no dev build that night if the newest run failed, was cancelled or is not done in time, or if it built the version of a release commit, which its tag publishes. An older green run is never taken: it may be an unfinished state between two commits of one piece of work. Such a night still ends green, because CI already shows a red `main`.
+
+Installers take a dev build only when asked for pre-releases, or when it is pinned:
+
+```bash
+pip install --pre robotframework-jsonrpcremote robotframework-jsonrpcremote-server
+pip install "robotframework-jsonrpcremote==0.3.0.dev12" "robotframework-jsonrpcremote-server==0.3.0.dev12"
+```
+
+`--pre` also takes pre-releases of other packages, such as Robot Framework; the pinned form does not.
+
+##### One-time setup
+
+Publishing uses PyPI's Trusted Publishing: the workflow gets a short-lived upload token through its GitHub identity, and the repository stores no PyPI credential. It needs two settings outside the repository:
+
+- On each of the four PyPI projects, `robotframework-jsonrpcremote`, `jsonrpcpeer`, `robotframework-jsonrpcremote-protocol` and `robotframework-jsonrpcremote-server`, a Trusted Publisher (Manage → Publishing → GitHub) with owner `imbus`, repository `robotframework-jsonrpcremote`, workflow `publish.yml` and environment `pypi`.
+- In the GitHub repository, the environment `pypi`, with its deployment branches limited to `main` and without required reviewers, which would hold every nightly run.
 
 #### Pull Request Guidelines
 

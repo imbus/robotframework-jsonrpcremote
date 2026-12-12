@@ -36,8 +36,8 @@ classifiers = [
 ]
 dependencies = [
     "robotframework>=7.2",
-    "jsonrpcpeer",
-    "robotframework-jsonrpcremote-protocol",
+    "jsonrpcpeer==0.2.0",
+    "robotframework-jsonrpcremote-protocol==0.2.0",
 ]
 
 [project.urls]

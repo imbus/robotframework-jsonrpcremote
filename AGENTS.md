@@ -61,7 +61,7 @@ All commands run inside the project environment via `uv run` (or after activatin
 - `uv run robocop check` / `uv run robocop format`
 	- Lint / format the `.robot` files in `atests/` (optional).
 - `uv build --all-packages`
-	- Build wheels and sdists for all packages into `dist/`.
+	- Build wheels and sdists of the four packages into `dist/`. The examples are no members of the workspace and are not built.
 - `npm ci` and `npm run check` in `examples/node-robot-jsonrpcserver/`
 	- Install the packages of the example server in Node.js, which its tests and suites need, and check its types with `tsc`. Without them, the tests and suites of the example skip, except in CI.
 - `npm ci` and `npm run build` in `docs/`

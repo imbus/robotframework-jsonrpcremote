@@ -17,6 +17,7 @@ simple-robot-jsonrpcserver = "simple_robot_jsonrpcserver:__main__.run"
 requires = ["uv_build>=0.13.6,<0.14.0"]
 build-backend = "uv_build"
 
+# The example is no member of the workspace; it takes the packages from the workspace of the repository.
 [tool.uv.sources]
-jsonrpcpeer = { workspace = true }
-robotframework-jsonrpcremote-protocol = { workspace = true }
+jsonrpcpeer = { workspace = "../.." }
+robotframework-jsonrpcremote-protocol = { workspace = "../.." }

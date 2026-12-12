@@ -36,8 +36,8 @@ classifiers = [
 ]
 dependencies = [
     "robotframework>=7.2",
-    "jsonrpcpeer",
-    "robotframework-jsonrpcremote-protocol",
+    "jsonrpcpeer==0.2.0",
+    "robotframework-jsonrpcremote-protocol==0.2.0",
 ]
 
 [project.urls]
@@ -58,16 +58,15 @@ build-backend = "uv_build"
 module-name = "JsonRpcRemote"
 
 [tool.uv.workspace]
-members = ["packages/*", "examples/*"]
-# The example in Node.js is no Python package.
-exclude = ["examples/node-robot-jsonrpcserver"]
+members = ["packages/*"]
 
 
 [tool.uv.sources]
 jsonrpcpeer = { workspace = true }
 robotframework-jsonrpcremote-protocol = { workspace = true }
 robotframework-jsonrpcremote-server = { workspace = true }
-simple-robot-jsonrpcserver = { workspace = true }
+# The example is no member of the workspace, so that `uv build --all-packages` builds only the four packages.
+simple-robot-jsonrpcserver = { path = "examples/simple-robot-jsonrpcserver", editable = true }
 
 [dependency-groups]
 dev = [
@@ -221,6 +220,10 @@ version_files = [
     "packages/protocol/src/robot_jsonrpcremote_protocol/__version__.py",
     "packages/server/pyproject.toml:^version",
     "packages/server/src/robot_jsonrpcremote_server/__version__.py",
+    # The four packages pin each other to exactly this version; these entries update the pins.
+    'pyproject.toml:^    "(jsonrpcpeer|robotframework-jsonrpcremote-protocol)==',
+    'packages/protocol/pyproject.toml:^    "(jsonrpcpeer|robotframework-jsonrpcremote-protocol)==',
+    'packages/server/pyproject.toml:^    "(jsonrpcpeer|robotframework-jsonrpcremote-protocol)==',
 ]
 # Keep uv.lock in sync with the bumped package versions and include it in the
 # release commit (pre_bump_hooks run after version files are updated, before the

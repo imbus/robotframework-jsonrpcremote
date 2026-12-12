@@ -49,6 +49,6 @@ _None._ The change sets `skip_specs: true`.
   - `.gitignore` gets the example's own `uv.lock`.
 - **Tests:** `tests/test_packaging.py` checks that the four packages share one version and that every dependency on one of them is pinned to it.
 - **Docs:** CONTRIBUTING.md (building, releasing, dev builds, one-time setup), AGENTS.md (the build command) and the page Getting started. The roadmap does not change: publishing is no feature of the library.
-- **Maintainer setup outside the repository:** a Trusted Publisher on each of the four PyPI projects, for the workflow `publish.yml` and the environment `pypi`. The GitHub environment `pypi`, limited to `main`, does not exist yet.
+- **Maintainer setup outside the repository:** a Trusted Publisher on each of the four PyPI projects, for the workflow `publish.yml` and the environment `pypi`. And the GitHub environment `pypi`, limited to `main`. Both were set up on 2026-12-12, before the implementation.
 - **Verification:** the workflows can only run on GitHub. Locally, the version step and the build run in a clone, the eight files install together into a new environment, and the search for the newest run runs against the real repository. After the push, the first dev build is started by hand. The release path runs first with the next version tag.
 - **Order:** independent of the other changes. The next release can then go through the new workflow.

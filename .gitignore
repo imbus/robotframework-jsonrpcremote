@@ -9,6 +9,9 @@ wheels/
 # Virtual environments
 .venv
 
+# The lock that uv writes when it runs in the folder of the example, which is no member of the workspace
+examples/simple-robot-jsonrpcserver/uv.lock
+
 
 # IDE settings
 .vscode/

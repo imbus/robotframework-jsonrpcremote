@@ -1,0 +1,217 @@
+# Publishes the four packages to PyPI, and nothing else does: the nightly dev build and the release of a version tag
+# both come from this file, which the Trusted Publishers of the four PyPI projects name together with the environment
+# `pypi` (limited to `main`).
+#
+# It uploads the artifact `dist` of a run of ci.yml and relies on its workflow name `CI`, its trigger for `v*` tags and
+# the artifact name; change them only together with it.
+name: publish
+
+on:
+  # The dev build, not at the full hour, when GitHub delays scheduled runs under load.
+  schedule:
+    - cron: "23 2 * * *"
+      timezone: "Europe/Berlin"
+
+  workflow_dispatch:
+
+  # The release, after the CI run of a version tag.
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+# Both jobs read the runs and the artifacts of CI.
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  dev:
+    if: github.event_name != 'workflow_run'
+    runs-on: ubuntu-latest
+    # The wait for the newest CI run takes up to two hours.
+    timeout-minutes: 150
+    environment: pypi
+    permissions:
+      actions: read
+      contents: read
+      # Trusted Publishing
+      id-token: write
+    # At job level, because every CI run starts a run of this workflow, which must not replace a waiting nightly run.
+    concurrency:
+      group: publish-dev
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # There is no checkout, so gh needs the repository.
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: false
+
+      # The newest run for a push to main, waited for at most two hours; a run that a newer push starts meanwhile takes
+      # its place. An older green run is never taken: it may be an unfinished state between two commits of one piece of
+      # work. A night without a dev build ends green, because a red main already shows in CI.
+      - name: Find the newest CI run on main
+        id: run
+        run: |
+          deadline=$((SECONDS + 2 * 60 * 60))
+          while :; do
+            line=$(gh run list --workflow ci.yml --branch main --event push --limit 1 \
+              --json databaseId,status,conclusion --jq '.[] | "\(.databaseId) \(.status) \(.conclusion)"')
+            if [ -z "$line" ]; then
+              echo "CI has no run for a push to main, so there is no dev build"
+              exit 0
+            fi
+            read -r id status conclusion <<< "$line"
+            if [ "$status" = completed ]; then
+              break
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "the newest run $id on main is not done after two hours, so there is no dev build"
+              exit 0
+            fi
+            echo "waiting for the newest run $id on main, which is $status"
+            sleep 60
+          done
+          if [ "$conclusion" != success ]; then
+            echo "the newest run $id on main ended with '$conclusion', so there is no dev build"
+            exit 0
+          fi
+          echo "the newest run $id on main succeeded"
+          echo "run-id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Download its packages
+        if: steps.run.outputs.run-id != ''
+        run: gh run download "$RUN_ID" --name dist --dir dist
+        env:
+          RUN_ID: ${{ steps.run.outputs.run-id }}
+
+      # The run of a release commit builds its version without .dev, and its tag publishes it.
+      - name: Check for a dev version
+        id: version
+        if: steps.run.outputs.run-id != ''
+        run: |
+          wheel=$(ls dist/robotframework_jsonrpcremote-[0-9]*-py3-none-any.whl)
+          version=${wheel#dist/robotframework_jsonrpcremote-}
+          version=${version%-py3-none-any.whl}
+          case "$version" in
+            *.dev*)
+              echo "uploading the dev version $version"
+              echo "version=$version" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "$version is no dev version, its tag publishes it"
+              ;;
+          esac
+
+      # The client last, so that PyPI never offers a client whose pins cannot be met. --check-url skips the files that
+      # PyPI already has, so a repeated run uploads only what is missing.
+      - name: Upload to PyPI
+        if: steps.version.outputs.version != ''
+        run: |
+          for package in jsonrpcpeer robotframework_jsonrpcremote_protocol robotframework_jsonrpcremote_server robotframework_jsonrpcremote; do
+            uv publish --trusted-publishing always --check-url https://pypi.org/simple/ "dist/$package"-[0-9]*
+          done
+
+  release:
+    # Only for a successful CI run of a version tag pushed to this repository. CI runs for pushes only on main and on
+    # v* tags, so a push run whose branch starts with "v" is a version tag.
+    if: >-
+      github.event_name == 'workflow_run'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && startsWith(github.event.workflow_run.head_branch, 'v')
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: pypi
+    permissions:
+      actions: read
+      # The GitHub release
+      contents: write
+      # Trusted Publishing
+      id-token: write
+    concurrency:
+      group: publish-release-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The changelog of the tag's commit; the ref of this run is the default branch.
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: false
+
+      # Dev versions come only from the nightly upload: after a dev tag, the nightly numbers would collide with file
+      # names that PyPI has had.
+      - name: Check the tag
+        id: tag
+        run: |
+          version=${TAG#v}
+          case "$version" in
+            *.dev*)
+              echo "::error::$TAG is a dev version, and dev versions come only from the nightly upload"
+              exit 1
+              ;;
+          esac
+          echo "releasing $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Download the packages of the tag's CI run
+        run: gh run download "$RUN_ID" --name dist --dir dist
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+
+      # Exactly the wheel and the sdist of each of the four packages, of the tag's version: the files that the
+      # following steps upload and attach to the release.
+      - name: Check the packages
+        run: |
+          files=(dist/*)
+          if [ "${#files[@]}" -ne 8 ]; then
+            echo "::error::dist holds ${#files[@]} files instead of the 8 of the four packages"
+            exit 1
+          fi
+          for package in jsonrpcpeer robotframework_jsonrpcremote_protocol robotframework_jsonrpcremote_server robotframework_jsonrpcremote; do
+            for file in "dist/$package-$VERSION-py3-none-any.whl" "dist/$package-$VERSION.tar.gz"; do
+              if [ ! -f "$file" ]; then
+                echo "::error::$file is missing"
+                exit 1
+              fi
+            done
+          done
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+
+      # PyPI before the GitHub release: if the release fails, a re-run of the job skips the uploaded files.
+      - name: Upload to PyPI
+        run: |
+          for package in jsonrpcpeer robotframework_jsonrpcremote_protocol robotframework_jsonrpcremote_server robotframework_jsonrpcremote; do
+            uv publish --trusted-publishing always --check-url https://pypi.org/simple/ "dist/$package"-[0-9]*
+          done
+
+      # The notes are the version's section of CHANGELOG.md, which `cz bump` wrote.
+      - name: Create the GitHub release
+        run: |
+          awk -v heading="## v$VERSION " 'index($0, heading) == 1 { found = 1; next } found && /^## / { exit } found { print }' \
+            CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::CHANGELOG.md has no section for v$VERSION"
+            exit 1
+          fi
+          prerelease=()
+          case "$VERSION" in
+            *a[0-9]* | *b[0-9]* | *rc[0-9]*) prerelease=(--prerelease) ;;
+          esac
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file release-notes.md "${prerelease[@]}" dist/*
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}

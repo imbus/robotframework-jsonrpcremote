@@ -12,7 +12,6 @@ members = [
     "robotframework-jsonrpcremote",
     "robotframework-jsonrpcremote-protocol",
     "robotframework-jsonrpcremote-server",
-    "simple-robot-jsonrpcserver",
 ]
 
 [[package]]

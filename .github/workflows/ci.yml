@@ -1,8 +1,11 @@
+# publish.yml publishes the packages that the job `build` of this workflow builds. It relies on the workflow name
+# `CI`, this file name, the trigger for `v*` tags and the artifact name `dist`; change them only together with it.
 name: CI
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
 
 concurrency:
@@ -124,3 +127,50 @@ jobs:
         with:
           name: robot-results-${{ matrix.os }}-${{ matrix.python }}-robot-framework-${{ matrix.robot.version }}
           path: results/
+
+  # The four packages, as publish.yml uploads them to PyPI: the dev build of a run for a push to main, or the release
+  # of a run for a version tag.
+  build:
+    name: build the packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The whole history with its tags, for the version.
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+
+      # After a version tag, the version that the next `cz bump` would create, with the commits since the tag as its
+      # dev number, such as 0.3.0.dev12. After a pre-release such as 0.3.0rc0, it is a dev version of the next
+      # pre-release, 0.3.0rc1.dev12, so that it sorts after the pre-release. A tagged commit keeps its version.
+      # Nothing is committed.
+      - name: Set the version from git
+        shell: bash
+        run: |
+          tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
+          commits=$(git rev-list --count "$tag"..HEAD)
+          if [ "$commits" -gt 0 ]; then
+            case "$(uv run cz version --project)" in
+              *a[0-9]*) prerelease=(--prerelease alpha) ;;
+              *b[0-9]*) prerelease=(--prerelease beta) ;;
+              *rc[0-9]*) prerelease=(--prerelease rc) ;;
+              *) prerelease=() ;;
+            esac
+            uv run cz bump --version-files-only --devrelease "$commits" --allow-no-commit --yes "${prerelease[@]}"
+          fi
+
+      # The examples are no members of the workspace, so --all-packages builds the four packages.
+      - name: Build the packages
+        run: uv build --all-packages
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
