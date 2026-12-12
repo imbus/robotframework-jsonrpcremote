@@ -10,6 +10,10 @@ export default defineConfig({
 	integrations: [
 		starlight({
 			title: 'JsonRpcRemote',
+			logo: {
+				light: './src/assets/logo/icon.svg',
+				dark: './src/assets/logo/icon-dark.svg',
+			},
 			social: [
 				{
 					icon: 'github',
