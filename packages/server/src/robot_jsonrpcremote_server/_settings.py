@@ -33,3 +33,5 @@ class ServerSettings:
     object_access: bool = True
     # Whether each client connection runs in a process of its own, in tcp and pipe-server mode.
     session_processes: bool = True
+    # Whether a session with a Robot Framework execution of its own offers to follow the client's scopes.
+    client_scopes: bool = True

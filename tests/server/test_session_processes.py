@@ -22,6 +22,7 @@ from server_over_pipes import TIMEOUT
 
 from jsonrpcpeer import JsonRpcPeer, JsonRpcResponseError, open_pipe_connection
 from robot_jsonrpcremote_protocol import (
+    END_SCOPE_REQUEST,
     EXIT_NOTIFICATION,
     FINALIZE_LIBRARY_REQUEST,
     IMPORT_LIBRARY_REQUEST,
@@ -29,7 +30,10 @@ from robot_jsonrpcremote_protocol import (
     INITIALIZED_NOTIFICATION,
     RUN_KEYWORD_REQUEST,
     SHUTDOWN_REQUEST,
+    START_SCOPE_REQUEST,
     AnyType,
+    EndScopeParams,
+    EndScopeResult,
     ExitParams,
     FinalizeLibraryParams,
     FinalizeLibraryResult,
@@ -40,8 +44,12 @@ from robot_jsonrpcremote_protocol import (
     InitializeResult,
     RunKeywordParams,
     RunKeywordResult,
+    ScopeKind,
+    ScopeStatus,
     ShutdownParams,
     ShutdownResult,
+    StartScopeParams,
+    StartScopeResult,
 )
 from robot_jsonrpcremote_server import _sessions
 from robot_jsonrpcremote_server._sessions import Channel, _MainProcess, start_session, wait_for_exit
@@ -85,6 +93,16 @@ class SessionLib:
 
     def start_a_thread_that_stays(self):
         threading.Thread(target=time.sleep, args=(600,), name="StayingThread").start()
+
+    def set_test_value(self, value):
+        from robot.libraries.BuiltIn import BuiltIn
+
+        BuiltIn().set_test_variable("${value}", value)
+
+    def test_value(self):
+        from robot.libraries.BuiltIn import BuiltIn
+
+        return BuiltIn().get_variable_value("${value}")
 
     def start_a_process(self):
         import multiprocessing
@@ -367,6 +385,31 @@ async def test_the_server_states_no_shared_execution_with_session_processes(serv
     assert result.capabilities.shared_execution is None
 
 
+async def _offers_client_scopes(server: _Server) -> bool | None:
+    async with _client(server) as peer:
+        result = await asyncio.wait_for(
+            peer.send_request_typed(InitializeResult, INITIALIZE_REQUEST, InitializeParams()), TIMEOUT
+        )
+    assert result.capabilities is not None
+    return result.capabilities.client_scopes
+
+
+async def test_a_session_process_offers_client_scopes(server: _Server) -> None:
+    assert await _offers_client_scopes(server) is True
+
+
+@pytest.fixture(params=["tcp", "pipe-server"])
+def server_without_client_scopes(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[_Server]:
+    with _running_server(tmp_path, request.param, "--no-client-scopes") as running:
+        yield running
+
+
+async def test_a_server_started_with_no_client_scopes_does_not_offer_them(
+    server_without_client_scopes: _Server,
+) -> None:
+    assert await _offers_client_scopes(server_without_client_scopes) is None
+
+
 async def test_the_log_names_each_session(server: _Server) -> None:
     async with _client(server) as peer:
         await _run_keywords(peer, "SessionLib", ("Count Calls", []))
@@ -550,6 +593,35 @@ async def test_a_server_with_one_execution_states_shared_execution(server_with_o
 
     assert result.capabilities is not None
     assert result.capabilities.shared_execution is True
+
+
+async def test_a_server_with_one_execution_for_all_sessions_does_not_offer_client_scopes(
+    server_with_one_execution: _Server,
+) -> None:
+    assert await _offers_client_scopes(server_with_one_execution) is None
+
+
+async def test_a_report_to_a_server_that_does_not_offer_it_is_answered_without_following_it(
+    server_with_one_execution: _Server,
+) -> None:
+    def start(kind: ScopeKind, id: str, name: str) -> Any:
+        params = StartScopeParams(kind=kind, id=id, name=name)
+        return asyncio.wait_for(peer.send_request_typed(StartScopeResult, START_SCOPE_REQUEST, params), TIMEOUT)
+
+    def end(kind: ScopeKind, id: str) -> Any:
+        params = EndScopeParams(kind=kind, id=id, status=ScopeStatus.PASS)
+        return asyncio.wait_for(peer.send_request_typed(EndScopeResult, END_SCOPE_REQUEST, params), TIMEOUT)
+
+    async with _client(server_with_one_execution) as peer:
+        token = await _import(peer, "SessionLib")
+        answers = [await start(ScopeKind.SUITE, "s1", "Shop"), await start(ScopeKind.TEST, "s1-t1", "First")]
+        await _call(peer, token, "Set Test Value", ["set in First"])
+        answers += [await end(ScopeKind.TEST, "s1-t1"), await start(ScopeKind.TEST, "s1-t2", "Second")]
+        in_second = await _call(peer, token, "Test Value", [])
+
+    assert [type(answer) for answer in answers] == [StartScopeResult] * 2 + [EndScopeResult, StartScopeResult]
+    # As without the reports: the variable lasts until the server stops.
+    assert in_second.result == "set in First"
 
 
 async def test_with_one_execution_sessions_share_a_global_library(server_with_one_execution: _Server) -> None:

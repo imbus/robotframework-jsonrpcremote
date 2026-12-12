@@ -35,6 +35,7 @@ from robot_jsonrpcremote_protocol import (
     AnyType,
     ArgumentDefinition,
     ArgumentKind,
+    EndScopeParams,
     KeywordDefinition,
     LibraryDefinition,
     PickleNotAgreedError,
@@ -42,6 +43,7 @@ from robot_jsonrpcremote_protocol import (
     RunKeywordError,
     RunKeywordErrorMode,
     SimpleType,
+    StartScopeParams,
     UnknownReferenceError,
     ValueDoesNotFitError,
     ValueFormat,
@@ -50,6 +52,7 @@ from robot_jsonrpcremote_protocol import (
 )
 
 from ._references import SessionReferences
+from ._scopes import ClientScopes
 
 _T = TypeVar("_T")
 
@@ -83,10 +86,14 @@ class _HookListener(ListenerV3):
     instance: ClassVar["_HookListener"]
 
     def __init__(
-        self, hook_callable: Callable[[], None], log_message_callable: Callable[[result.Message], None]
+        self,
+        hook_callable: Callable[[], None],
+        log_message_callable: Callable[[result.Message], None],
+        message_callable: Callable[[result.Message], None],
     ) -> None:
         self._hook_callable = hook_callable
         self._log_message_callable = log_message_callable
+        self._message_callable = message_callable
         _HookListener.instance = self
 
     def start_keyword(self, data: running.Keyword, result: result.Keyword) -> None:
@@ -95,6 +102,11 @@ class _HookListener(ListenerV3):
 
     def log_message(self, message: result.Message) -> None:
         self._log_message_callable(message)
+
+    def message(self, message: result.Message) -> None:
+        # Messages of Robot Framework itself, such as the failure of a listener; also a warning or an error that
+        # `log_message` has had.
+        self._message_callable(message)
 
 
 # `escape` also marks these words, but keywords such as Run Keywords look for them in their arguments.
@@ -538,6 +550,14 @@ class RobotRemoteContext:
         self._active_subscriber: LogMessageSubscriber | None = None
         # Whether the last message of the running command reported a failure. Same thread as above.
         self._failure_logged = False
+        # Whether the running command handles a report of the client's scopes, and the message that `log_message`
+        # forwarded last, which Robot Framework passes to `message` next if it is a warning or an error. Same thread.
+        self._handling_report = False
+        self._last_forwarded: result.Message | None = None
+        # The settings of the Robot Framework execution, once it runs; the client's scopes make variables from them.
+        self._robot_settings: RobotSettings | None = None
+        # The client's scopes of the sessions that are open; only used on the runner thread.
+        self._open_client_scopes: list[ClientScopes] = []
 
     def _hook_loop(self) -> None:
         # Robot keeps every message of the framework for loggers that register later. All of them have
@@ -564,6 +584,17 @@ class RobotRemoteContext:
                     self._active_subscriber = None
         finally:
             self._close()
+            self._close_client_scopes()
+
+    def _close_client_scopes(self) -> None:
+        """End the client's scopes of the sessions that are still open, as when the server stops: Robot Framework ends
+        the internal test and suite next, in the namespace's own variable scopes."""
+        while self._open_client_scopes:
+            scopes = self._open_client_scopes.pop()
+            try:
+                self._report(scopes.close)
+            except Exception:
+                LOGGER.error(f"Ending the scopes of a client failed: {ErrorDetails().message}")
 
     def _close(self) -> None:
         """Reject further commands and fail the queued ones: no loop will run them anymore."""
@@ -597,7 +628,30 @@ class RobotRemoteContext:
 
         subscriber = self._active_subscriber
         if subscriber is not None:
+            self._last_forwarded = message
             subscriber.log_message(message.message, message.level, message.html, message.timestamp)
+
+    def _framework_message(self, message: result.Message) -> None:
+        """Forward a warning or an error of Robot Framework itself that arises while a report of the client's scopes is
+        handled, such as the failure of a library's listener, to the client that sent the report."""
+        subscriber = self._active_subscriber
+        if (
+            subscriber is None
+            or not self._handling_report
+            or message.level not in ("WARN", "ERROR")
+            or message is self._last_forwarded
+        ):
+            return
+        subscriber.log_message(message.message, message.level, message.html, message.timestamp)
+
+    def _report(self, action: Callable[[], None]) -> None:
+        """Run ``action``, which handles a report of the client's scopes, in the runner thread."""
+        self._handling_report = True
+        try:
+            action()
+        finally:
+            self._handling_report = False
+            self._last_forwarded = None
 
     def run(self) -> None:
         # Make the configured pythonpath directories importable so libraries can
@@ -621,9 +675,10 @@ class RobotRemoteContext:
             report=self.report,
             quiet=True,
             listener=[
-                _HookListener(self._hook_loop, self._log_message),
+                _HookListener(self._hook_loop, self._log_message, self._framework_message),
             ],
         )
+        self._robot_settings = settings
 
         LOGGER.unregister_console_logger()
 
@@ -724,6 +779,56 @@ class RobotRemoteContext:
         future = self._submit(lambda: references.drop_all(end), subscriber)
 
         await asyncio.wrap_future(future)
+
+    async def open_client_scopes(self, subscriber: LogMessageSubscriber | None = None) -> ClientScopes:
+        """Give the session variable scopes of its own, in which it follows the client's scopes."""
+        if threading.current_thread() == self._runner_thread:
+            raise RuntimeError("open_client_scopes cannot be called from the runner thread.")
+
+        def open_scopes() -> ClientScopes:
+            context = running.context.EXECUTION_CONTEXTS.current
+            if context is None or self._robot_settings is None:
+                raise RuntimeError("No execution context available for following the client's scopes.")
+            scopes = ClientScopes(self._robot_settings, context)
+            self._open_client_scopes.append(scopes)
+            return scopes
+
+        return await asyncio.wrap_future(self._submit(open_scopes, subscriber))
+
+    async def start_scope(
+        self, scopes: ClientScopes, params: StartScopeParams, subscriber: LogMessageSubscriber | None = None
+    ) -> None:
+        """Start a scope of the client in the runner thread, after the commands that were submitted before it."""
+        if threading.current_thread() == self._runner_thread:
+            raise RuntimeError("start_scope cannot be called from the runner thread.")
+
+        await asyncio.wrap_future(self._submit(lambda: self._report(lambda: scopes.start(params)), subscriber))
+
+    async def end_scope(
+        self, scopes: ClientScopes, params: EndScopeParams, subscriber: LogMessageSubscriber | None = None
+    ) -> None:
+        """End a scope of the client in the runner thread, after the commands that were submitted before it."""
+        if threading.current_thread() == self._runner_thread:
+            raise RuntimeError("end_scope cannot be called from the runner thread.")
+
+        await asyncio.wrap_future(self._submit(lambda: self._report(lambda: scopes.end(params)), subscriber))
+
+    async def end_client_scopes(
+        self, scopes: ClientScopes, close: bool, subscriber: LogMessageSubscriber | None = None
+    ) -> None:
+        """End the scopes of the client that are still open; with ``close``, put the namespace's variables back."""
+        if threading.current_thread() == self._runner_thread:
+            raise RuntimeError("end_client_scopes cannot be called from the runner thread.")
+
+        def end() -> None:
+            if close:
+                if scopes in self._open_client_scopes:
+                    self._open_client_scopes.remove(scopes)
+                self._report(scopes.close)
+            else:
+                self._report(scopes.end_all)
+
+        await asyncio.wrap_future(self._submit(end, subscriber))
 
     async def finalize_library(self, library_token: str, subscriber: LogMessageSubscriber | None = None) -> None:
         if threading.current_thread() == self._runner_thread:

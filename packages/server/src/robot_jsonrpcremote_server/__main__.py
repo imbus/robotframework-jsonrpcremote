@@ -147,6 +147,7 @@ async def handle_client(
     pickles: bool = True,
     object_access: bool = True,
     shared_execution: bool = False,
+    client_scopes: bool = False,
 ) -> None:
     addr = writer.get_extra_info("peername")
     logger.debug("Client connected from %s", addr)
@@ -159,6 +160,7 @@ async def handle_client(
         pickles=pickles,
         object_access=object_access,
         shared_execution=shared_execution,
+        client_scopes=client_scopes,
     )
     peer.attach_endpoint(endpoint)
     task = asyncio.current_task()
@@ -287,11 +289,12 @@ async def run_stdio_server(
     send_tracebacks: bool,
     pickles: bool = True,
     object_access: bool = True,
+    client_scopes: bool = True,
 ) -> None:
     reader, writer = await open_stdio_connection()
     logger.info("Robot JSON-RPC Remote Server serving on stdio")
     await _serve_single_client(
-        remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access
+        remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access, client_scopes
     )
 
 
@@ -303,12 +306,13 @@ async def run_pipe_client(
     send_tracebacks: bool,
     pickles: bool = True,
     object_access: bool = True,
+    client_scopes: bool = True,
 ) -> None:
     reader, writer = await open_pipe_connection(pipe_name)
     serving = "Robot JSON-RPC Remote Server serving the client of the pipe %s"
     logger.log(_lifecycle_level, serving, pipe_address(pipe_name))
     await _serve_single_client(
-        remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access
+        remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access, client_scopes
     )
 
 
@@ -321,11 +325,26 @@ async def _serve_single_client(
     send_tracebacks: bool,
     pickles: bool = True,
     object_access: bool = True,
+    client_scopes: bool = True,
 ) -> None:
-    """Serve the one client of a connection, and stop the server when the connection ends."""
+    """Serve the one client of a connection, and stop the server when the connection ends.
+
+    The session has the Robot Framework execution to itself, so it offers to follow the client's scopes unless
+    ``client_scopes`` is off.
+    """
     loop = asyncio.get_running_loop()
     client_task = asyncio.ensure_future(
-        handle_client(remote_context, reader, writer, verbose, libraries, send_tracebacks, pickles, object_access)
+        handle_client(
+            remote_context,
+            reader,
+            writer,
+            verbose,
+            libraries,
+            send_tracebacks,
+            pickles,
+            object_access,
+            client_scopes=client_scopes,
+        )
     )
     stopping: set["asyncio.Task[None]"] = set()
 
@@ -367,6 +386,7 @@ async def run_server_async(
     send_tracebacks: bool,
     pickles: bool = True,
     object_access: bool = True,
+    client_scopes: bool = True,
 ) -> None:
     if mode == "tcp":
         await run_tcp_server(
@@ -375,11 +395,15 @@ async def run_server_async(
         return
 
     if mode == "stdio":
-        await run_stdio_server(remote_context, verbose, libraries, send_tracebacks, pickles, object_access)
+        await run_stdio_server(
+            remote_context, verbose, libraries, send_tracebacks, pickles, object_access, client_scopes
+        )
         return
 
     if mode == "pipe":
-        await run_pipe_client(remote_context, pipe_name, verbose, libraries, send_tracebacks, pickles, object_access)
+        await run_pipe_client(
+            remote_context, pipe_name, verbose, libraries, send_tracebacks, pickles, object_access, client_scopes
+        )
         return
 
     if mode == "pipe-server":
@@ -400,6 +424,7 @@ def run_server(
     send_tracebacks: bool,
     pickles: bool = True,
     object_access: bool = True,
+    client_scopes: bool = True,
 ) -> None:
     global _server_start_error
     try:
@@ -415,6 +440,7 @@ def run_server(
                 send_tracebacks=send_tracebacks,
                 pickles=pickles,
                 object_access=object_access,
+                client_scopes=client_scopes,
             )
         )
     except Exception as error:
@@ -474,6 +500,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="In tcp and pipe-server mode, run the session of each client connection in a process of its own, with "
         "a Robot Framework execution of its own; off, all sessions share one execution "
         "(default: on, or ROBOT_JSONRPC_SESSION_PROCESSES)",
+    )
+    parser.add_argument(
+        "--client-scopes",
+        action=_TruthOption,
+        variable="ROBOT_JSONRPC_CLIENT_SCOPES",
+        default=os.environ.get("ROBOT_JSONRPC_CLIENT_SCOPES", True),
+        help="Offer clients to follow the start and end of their suites, tests and user keywords, so that variable "
+        "scopes and library listeners follow the run of the client; only where a session has a Robot Framework "
+        "execution of its own (default: on, or ROBOT_JSONRPC_CLIENT_SCOPES)",
     )
 
     mode_group = parser.add_argument_group("server mode")
@@ -607,6 +642,7 @@ def parse_settings(argv: Sequence[str] | None = None) -> ServerSettings:
         pickles=args.pickles,
         object_access=args.object_access,
         session_processes=args.session_processes,
+        client_scopes=args.client_scopes,
     )
 
 
@@ -658,6 +694,7 @@ def serve(settings: ServerSettings, session: SessionLink | None = None) -> None:
             settings.send_tracebacks,
             settings.pickles,
             settings.object_access,
+            settings.client_scopes,
         ),
         name="RobotJsonRpcRemoteServerThread",
     )

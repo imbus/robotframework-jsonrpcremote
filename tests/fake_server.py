@@ -22,6 +22,7 @@ from typing import Any
 from jsonrpcpeer import JsonRpcPeer, start_pipe_server
 from robot_jsonrpcremote_protocol import (
     CALL_METHOD_REQUEST,
+    END_SCOPE_REQUEST,
     EXIT_NOTIFICATION,
     FINALIZE_LIBRARY_REQUEST,
     GET_ATTRIBUTE_REQUEST,
@@ -34,8 +35,10 @@ from robot_jsonrpcremote_protocol import (
     RUN_KEYWORD_REQUEST,
     SET_LOG_LEVEL_NOTIFICATION,
     SHUTDOWN_REQUEST,
+    START_SCOPE_REQUEST,
     ArgumentDefinition,
     ArgumentKind,
+    EndScopeResult,
     FinalizeLibraryResult,
     ImportLibraryResult,
     InitializeResult,
@@ -47,6 +50,7 @@ from robot_jsonrpcremote_protocol import (
     ServerCapabilities,
     ServerInfo,
     ShutdownResult,
+    StartScopeResult,
 )
 
 NEVER_ANSWER = object()
@@ -60,13 +64,14 @@ _DEFAULT = object()
 
 @dataclass
 class LogFirst:
-    """A scripted answer that first sends ``messages`` to the client as INFO log notifications.
+    """A scripted answer that first sends ``messages`` to the client as log notifications at ``level``.
 
     The request is then answered with ``answer``, or by the default handler if none is given.
     """
 
     messages: tuple[str, ...]
     answer: Any = _DEFAULT
+    level: LogLevel = LogLevel.INFO
 
 
 @dataclass
@@ -97,6 +102,8 @@ _REQUESTS = (
     OPERATION_REQUEST,
     FINALIZE_LIBRARY_REQUEST,
     SHUTDOWN_REQUEST,
+    START_SCOPE_REQUEST,
+    END_SCOPE_REQUEST,
 )
 
 # The object requests, which the fake server answers with no value unless a test scripts their answers.
@@ -155,12 +162,16 @@ class FakeServer:
         self.pickle_protocol: int | None = pickle.HIGHEST_PROTOCOL
         # Whether the default answer to `initialize` states that the sessions share one Robot Framework execution.
         self.shared_execution: bool | None = None
+        # Whether the default answer to `initialize` offers to follow the client's scopes.
+        self.client_scopes: bool | None = None
         self.connections: list[FakeConnection] = []
         # The method of each request and of each ``robot/set_log_level`` and ``robot/release_references``
         # notification, in the order in which they arrived.
         self.requests: list[str] = []
         # The params of each entry in ``requests``.
         self.params: list[Any] = []
+        # When each request of ``requests`` arrived, by time.monotonic(); the notifications have none.
+        self.arrivals: list[float] = []
         self._scripts: defaultdict[str, deque[Any]] = defaultdict(deque)
         self._server: asyncio.AbstractServer | None = None
         self._peers: set[JsonRpcPeer] = set()
@@ -278,6 +289,7 @@ class FakeServer:
         async def handle(params: Any) -> Any:
             self.requests.append(method)
             self.params.append(params)
+            self.arrivals.append(time.monotonic())
             scripted = self._scripts[method]
             answer = scripted.popleft() if scripted else _DEFAULT
             if isinstance(answer, Delayed):
@@ -285,7 +297,7 @@ class FakeServer:
                 answer = answer.answer
             if isinstance(answer, LogFirst):
                 for message in answer.messages:
-                    await peer.send_notification(LOG_NOTIFICATION, LogParams(message=message, level=LogLevel.INFO))
+                    await peer.send_notification(LOG_NOTIFICATION, LogParams(message=message, level=answer.level))
                 answer = answer.answer
             if isinstance(answer, RawFirst):
                 peer.writer.write(answer.data)
@@ -307,7 +319,10 @@ class FakeServer:
         if method == INITIALIZE_REQUEST:
             return InitializeResult(
                 capabilities=ServerCapabilities(
-                    support_exit=True, pickle_protocol=self.pickle_protocol, shared_execution=self.shared_execution
+                    support_exit=True,
+                    pickle_protocol=self.pickle_protocol,
+                    shared_execution=self.shared_execution,
+                    client_scopes=self.client_scopes,
                 ),
                 server_info=ServerInfo(name="FakeServer", version="0"),
             )
@@ -328,6 +343,10 @@ class FakeServer:
             return RunKeywordResult()
         if method == FINALIZE_LIBRARY_REQUEST:
             return FinalizeLibraryResult()
+        if method == START_SCOPE_REQUEST:
+            return StartScopeResult()
+        if method == END_SCOPE_REQUEST:
+            return EndScopeResult()
         return ShutdownResult()
 
     async def _ignore(self, params: Any) -> None:

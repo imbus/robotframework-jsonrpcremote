@@ -32,6 +32,7 @@ them, clients may import any library that the server can import; see
 | `--pickles`, `--no-pickles`    | on, or `ROBOT_JSONRPC_PICKLES`                       | Whether the server reads and sends pickles, which carry Python objects that JSON cannot hold between Python peers; see [Values](/robotframework-jsonrpcremote/reference/protocol/#values). |
 | `--object-access`, `--no-object-access` | on, or `ROBOT_JSONRPC_OBJECT_ACCESS`        | Whether clients may read the attributes of the objects that stay on the server, call their methods and apply operations to them; see [Objects that stay on the server](#objects-that-stay-on-the-server). |
 | `--session-processes`, `--no-session-processes` | on, or `ROBOT_JSONRPC_SESSION_PROCESSES` | In TCP and pipe-server mode, whether the server runs the session of each client connection in a process of its own, or all sessions in one Robot Framework execution; see [Sessions in processes of their own](#sessions-in-processes-of-their-own). |
+| `--client-scopes`, `--no-client-scopes` | on, or `ROBOT_JSONRPC_CLIENT_SCOPES` | Whether the server offers clients to follow the start and the end of their suites, tests and user keywords with its variable scopes and the listeners of the libraries; only where a session has a Robot Framework execution of its own. See [Scopes on the server](/robotframework-jsonrpcremote/guides/sessions/#scopes-on-the-server). |
 | `--version`                    |                                                      | Show the version and exit. |
 | `-h`, `--help`                 |                                                      | Show the options and exit. |
 
@@ -40,8 +41,8 @@ them, clients may import any library that the server can import; see
 An option on the command line takes precedence over its environment variable.
 A value that the option does not take, such as a port that is not a number,
 an unknown mode or a value of `ROBOT_JSONRPC_PICKLES`,
-`ROBOT_JSONRPC_OBJECT_ACCESS` or `ROBOT_JSONRPC_SESSION_PROCESSES` that is no
-truth value, ends the server with the usage error of the option and exit code 2,
+`ROBOT_JSONRPC_OBJECT_ACCESS`, `ROBOT_JSONRPC_SESSION_PROCESSES` or
+`ROBOT_JSONRPC_CLIENT_SCOPES` that is no truth value, ends the server with the usage error of the option and exit code 2,
 as on the command line.
 
 | Variable                  | Sets the default of |
@@ -53,6 +54,7 @@ as on the command line.
 | `ROBOT_JSONRPC_PICKLES`   | `--pickles` and `--no-pickles`: `true`, `yes`, `on` or `1` turn pickles on, and `false`, `no`, `off`, `0`, `none` or an empty value turn them off, ignoring case, as Robot Framework reads them |
 | `ROBOT_JSONRPC_OBJECT_ACCESS` | `--object-access` and `--no-object-access`, with the truth values of `ROBOT_JSONRPC_PICKLES` |
 | `ROBOT_JSONRPC_SESSION_PROCESSES` | `--session-processes` and `--no-session-processes`, with the truth values of `ROBOT_JSONRPC_PICKLES` |
+| `ROBOT_JSONRPC_CLIENT_SCOPES` | `--client-scopes` and `--no-client-scopes`, with the truth values of `ROBOT_JSONRPC_PICKLES` |
 
 ## Pipe modes
 
@@ -127,8 +129,11 @@ serves one session anyway, and the option makes no difference.
 The server runs Robot Framework itself: it imports the libraries in an
 execution of its own for each session and runs their keywords there. A remote
 keyword therefore sees the variables of that execution, set with `--variable`,
-`--variablefile` and `--outputdir`, not those of the suite that calls it; for
-example, `${TEST NAME}` is the name of the server's internal test. The values
+`--variablefile` and `--outputdir`, not those of the suite that calls it. The
+server follows the client's suites, tests and user keywords with its variable
+scopes and sets `${SUITE NAME}` and `${TEST NAME}` to the client's names; see
+[Scopes on the server](/robotframework-jsonrpcremote/guides/sessions/#scopes-on-the-server).
+The values
 of its arguments come finished from the client: the server resolves no variables
 or escapes in them. Robot Framework converts them by the signature of the
 keyword, as for a local library, also by the type of a default: the string

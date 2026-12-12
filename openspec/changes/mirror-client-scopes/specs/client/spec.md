@@ -14,6 +14,11 @@ When the server states `client_scopes` as `true` and the import argument `rpc_cl
 - **WHEN** a user keyword is called in each round of a `FOR` loop
 - **THEN** each call is reported with another id
 
+#### Scenario: Suites that do not import the library
+
+- **WHEN** `JsonRpcRemote` is imported with `rpc_scope=GLOBAL` in the suite files `a/child.robot` and `b/sibling.robot` of the folder `root`, and in no other suite
+- **THEN** the session gets the starts of `Root` and `A` before that of `Child`, the end of `A` before the start of `B`, and the ends of `B` and `Root` at the end of the run, each with the status of its result
+
 #### Scenario: Library keywords and control structures
 
 - **WHEN** a test runs a `FOR` loop that calls the library keyword `Log`

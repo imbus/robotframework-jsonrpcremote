@@ -55,6 +55,74 @@ There, the scope of the remote library decides:
 State outside the instance, such as variables of a module, is shared there in
 any case.
 
+## Scopes on the server
+
+The client reports the start and the end of each suite, test and user keyword
+of the run to the server, and waits for each answer. The server follows them
+with the variable scopes of Robot Framework and with the listeners of the
+remote libraries, so that a remote library sees the same scopes as a local one.
+A user keyword is one of a resource file or of the suite file itself; library
+keywords and control structures such as `FOR` are not reported.
+
+### Variables
+
+A variable that a remote library sets on the server lasts as long as the
+client's scope in which it was set: a test variable, set with
+`Set Test Variable`, `VAR ... scope=TEST` or a keyword of the library with a
+scope argument, ends with the client's test, a local variable with the user
+keyword in which it was set, and a suite variable with the suite.
+`${SUITE NAME}` and `${TEST NAME}` on the server are the names of the client's
+suite and test. The values of a scope that has ended go at once on the server,
+in the thread that runs the keywords, so an object that only a test variable
+held is gone before the next test starts.
+
+The scopes end with the session: a session starts without the scopes of the
+client on the server, and a new session, such as after a reconnect or at the
+first keyword call of a test with `rpc_scope=TEST`, first learns the suites and
+the test that run. A variable that a remote library sets for the suites below or
+globally therefore lasts at most as long as the session; with `rpc_scope=TEST`,
+it ends with the test.
+
+### Library listeners
+
+The [listeners](https://robotframework.org/robotframework/latest/RobotFrameworkUserGuide.html#library-as-listener)
+of the remote libraries, of API version 2 and 3, hear the start and the end of
+the client's suites, tests and user keywords, with their names, documentation,
+tags, arguments, status and message. They have returned before the run goes on:
+a listener that closes in `end_test` what the test opened has closed it before
+the next test starts. They do not hear the library keywords, the control
+structures or the log messages of the client. On the server, a suite has no
+tests or child suites of its own: a listener of version 2 gets empty `tests` and
+`suites`, a `totaltests` of 0 and no statistics, and the ids of suites, tests
+and keywords are those of the server. A listener that changes a result, such as
+its status, changes it on the server only.
+
+When a listener on the server fails, the error appears in the execution errors
+of the client's run, as for a local listener. When a session ends while scopes
+of the client are still open, such as when the connection ends during a test,
+the listeners hear their end with the status `FAIL` and the message
+`The session of the client ended before this scope.`
+
+### When the server does not follow them
+
+The server follows the scopes of the client only when the session has a Robot
+Framework execution of its own: in a process of its own, as by default, or in a
+server in stdio or pipe mode. A server started with `--no-session-processes` or
+`--no-client-scopes` does not offer it, nor does a server that does not know
+the reports, such as a server in another language. The client then reports
+nothing, and all keywords of a session run in the same scopes on the server: a
+variable that a library sets lasts until the session ends, and with
+`--no-session-processes` until the server stops.
+
+Each report is a round trip to the server, for the start and the end of every
+suite, test and user keyword of the run, and takes about as long as the call of
+a remote keyword: with the server on the same machine, about 0.35 milliseconds
+on Linux and about 2 milliseconds on Windows in a virtual machine, more over a
+network. A suite that calls user keywords in long loops
+pays it twice for each call.
+`rpc_client_scopes=False` turns the reports off for a library; see the
+[arguments of JsonRpcRemote](/robotframework-jsonrpcremote/reference/library/).
+
 ## Example: a session per test
 
 The library counts the calls of `Increment` in its instance:

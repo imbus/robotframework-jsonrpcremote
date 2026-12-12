@@ -137,6 +137,7 @@ def test_the_settings_of_the_command_line_survive_pickling(server_environment: p
             "--no-pickles",
             "--no-object-access",
             "--no-session-processes",
+            "--no-client-scopes",
             "LibA",
             "LibB",
         ]
@@ -156,6 +157,7 @@ def test_the_settings_of_the_command_line_survive_pickling(server_environment: p
         pickles=False,
         object_access=False,
         session_processes=False,
+        client_scopes=False,
     )
 
 
@@ -457,6 +459,40 @@ def test_session_processes_value_that_is_no_truth_value_is_a_usage_error() -> No
 
     assert result.returncode == 2
     assert "ROBOT_JSONRPC_SESSION_PROCESSES" in result.stderr
+    assert "ROBOT_JSONRPC_PICKLES" not in result.stderr
+    assert "'maybe'" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "up and running" not in result.stderr
+
+
+def test_client_scopes_are_offered_by_default(server_environment: pytest.MonkeyPatch) -> None:
+    assert parse_settings(["Lib"]).client_scopes is True
+
+
+def test_no_client_scopes_turns_the_offer_off(server_environment: pytest.MonkeyPatch) -> None:
+    assert parse_settings(["--no-client-scopes", "Lib"]).client_scopes is False
+    assert parse_settings(["--client-scopes", "Lib"]).client_scopes is True
+
+
+def test_client_scopes_turned_off_from_the_environment(server_environment: pytest.MonkeyPatch) -> None:
+    server_environment.setenv("ROBOT_JSONRPC_CLIENT_SCOPES", "no")
+
+    assert parse_settings(["Lib"]).client_scopes is False
+
+
+def test_command_line_takes_precedence_for_client_scopes(server_environment: pytest.MonkeyPatch) -> None:
+    server_environment.setenv("ROBOT_JSONRPC_CLIENT_SCOPES", "off")
+    assert parse_settings(["--client-scopes", "Lib"]).client_scopes is True
+
+    server_environment.setenv("ROBOT_JSONRPC_CLIENT_SCOPES", "on")
+    assert parse_settings(["--no-client-scopes", "Lib"]).client_scopes is False
+
+
+def test_client_scopes_value_that_is_no_truth_value_is_a_usage_error() -> None:
+    result, _ = _run_server("SomeLib", env=_environment(ROBOT_JSONRPC_CLIENT_SCOPES="maybe"))
+
+    assert result.returncode == 2
+    assert "ROBOT_JSONRPC_CLIENT_SCOPES" in result.stderr
     assert "ROBOT_JSONRPC_PICKLES" not in result.stderr
     assert "'maybe'" in result.stderr
     assert "Traceback" not in result.stderr

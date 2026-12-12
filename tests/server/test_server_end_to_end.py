@@ -1545,6 +1545,7 @@ async def test_initialize_reports_what_the_server_serves(server_with_two_librari
         support_exit=True,
         libraries=["SecondLib", "EndToEndLib"],
         pickle_protocol=pickle.HIGHEST_PROTOCOL,
+        client_scopes=True,
     )
     assert result.server_info == ServerInfo(name="RobotJsonRpcRemoteServer", version=__version__)
 

@@ -159,6 +159,8 @@ class ServerCapabilities:
     # True if the server runs the sessions of several clients in one Robot Framework execution, so that a GLOBAL
     # library and the state of a library module outlive a session; without it, each session runs apart.
     shared_execution: bool | None = None
+    # True if the server handles `robot/start_scope` and `robot/end_scope`; without it, the client sends neither.
+    client_scopes: bool | None = None
 
 
 @dataclass
@@ -287,6 +289,72 @@ class LogParams:
     timestamp: str | None = None
 
 
+class ScopeKind(str, Enum):
+    SUITE = "suite"
+    TEST = "test"
+    KEYWORD = "keyword"
+
+
+class KeywordType(str, Enum):
+    """Where a user keyword runs, as Robot Framework names it in the result."""
+
+    KEYWORD = "KEYWORD"
+    SETUP = "SETUP"
+    TEARDOWN = "TEARDOWN"
+
+
+class ScopeStatus(str, Enum):
+    PASS = "PASS"
+    FAIL = "FAIL"
+    SKIP = "SKIP"
+    NOT_RUN = "NOT RUN"
+
+
+@dataclass
+class StartScopeParams:
+    """The start of a suite, test or user keyword of the client's run."""
+
+    kind: ScopeKind
+    # The id of its result in Robot Framework, unique within the run, also for each call of a keyword in a loop.
+    id: str
+    name: str
+    full_name: str | None = None
+    doc: str | None = None
+    tags: list[str] | None = None
+    source: str | None = None
+    lineno: int | None = None
+    # Only of a keyword: its arguments and the variables that it assigns, as written, ...
+    args: list[str] | None = None
+    assign: list[str] | None = None
+    # ... the name of the resource file that defines it, none for a keyword of the suite file itself, and whether it
+    # runs as a setup, a teardown or a keyword.
+    owner: str | None = None
+    type: KeywordType | None = None
+
+
+@dataclass
+class StartScopeResult:
+    pass
+
+
+@dataclass
+class EndScopeParams:
+    """The end of a scope whose start the client reported."""
+
+    kind: ScopeKind
+    id: str
+    status: ScopeStatus
+    message: str | None = None
+    # ISO 8601.
+    start_time: str | None = None
+    end_time: str | None = None
+
+
+@dataclass
+class EndScopeResult:
+    pass
+
+
 INITIALIZE_REQUEST = "robot/initialize"
 INITIALIZED_NOTIFICATION = "robot/initialized"
 
@@ -299,6 +367,9 @@ CALL_METHOD_REQUEST = "robot/call_method"
 OPERATION_REQUEST = "robot/operation"
 
 RELEASE_REFERENCES_NOTIFICATION = "robot/release_references"
+
+START_SCOPE_REQUEST = "robot/start_scope"
+END_SCOPE_REQUEST = "robot/end_scope"
 
 SHUTDOWN_REQUEST = "robot/shutdown"
 EXIT_NOTIFICATION = "robot/exit"
@@ -356,6 +427,19 @@ class ServerEndpoint(JsonRpcEndpoint):
     async def operation(self, params: OperationParams) -> RunKeywordResult:
         """Apply one of ``OPERATIONS`` to an object that the session keeps."""
         raise _no_object_access(OPERATION_REQUEST)
+
+    # The start and end of the client's scopes. The client sends them only to a server that states `client_scopes`;
+    # one that does not answers them without following them.
+
+    @rpc_request(START_SCOPE_REQUEST)
+    async def start_scope(self, params: StartScopeParams) -> StartScopeResult:
+        """A suite, test or user keyword of the client's run has started."""
+        return StartScopeResult()
+
+    @rpc_request(END_SCOPE_REQUEST)
+    async def end_scope(self, params: EndScopeParams) -> EndScopeResult:
+        """A scope whose start the client reported has ended."""
+        return EndScopeResult()
 
     @rpc_request(FINALIZE_LIBRARY_REQUEST)
     @abstractmethod

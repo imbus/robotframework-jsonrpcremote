@@ -201,6 +201,8 @@ shows how suites and libraries use them.
 | `GET_ATTRIBUTE_REQUEST`      | `robot/get_attribute`    | request      | `GetAttributeParams`    | `RunKeywordResult`      |
 | `CALL_METHOD_REQUEST`        | `robot/call_method`      | request      | `CallMethodParams`      | `RunKeywordResult`      |
 | `OPERATION_REQUEST`          | `robot/operation`        | request      | `OperationParams`       | `RunKeywordResult`      |
+| `START_SCOPE_REQUEST`        | `robot/start_scope`      | request      | `StartScopeParams`      | `StartScopeResult`      |
+| `END_SCOPE_REQUEST`          | `robot/end_scope`        | request      | `EndScopeParams`        | `EndScopeResult`        |
 | `LOG_NOTIFICATION`           | `robot/log`              | notification | `LogParams`             |                         |
 | `TRACE_NOTIFICATION`         | `robot/trace`            | notification | `LogParams`             |                         |
 | `FINALIZE_LIBRARY_REQUEST`   | `robot/finalize_library` | request      | `FinalizeLibraryParams` | `FinalizeLibraryResult` |
@@ -235,7 +237,11 @@ on which the client imports one library:
 6. When the suite no longer reaches the objects that stand for a reference, the
    client sends `robot/release_references`, and the server drops the object once
    every result that carried it is released.
-7. When the session ends, the client sends `robot/finalize_library` with the
+7. If the server stated `client_scopes`, the client reports the start and the
+   end of each suite, test and user keyword of its run with `robot/start_scope`
+   and `robot/end_scope`, and waits for each answer. Before its first report or
+   request, it reports the starts of the scopes that already run.
+8. When the session ends, the client sends `robot/finalize_library` with the
    token, then `robot/shutdown`, then `robot/exit` if the server announced
    `support_exit`, and closes the connection. The reference server drops the
    objects that the session still keeps before it finalizes the last library of
@@ -287,6 +293,11 @@ on which the client imports one library:
     instance of a `GLOBAL` library and the state of a library module outlive a
     session. A server without it, or with `false`, runs each session apart. The
     client words its warning after a reconnect by it.
+  - `client_scopes`: boolean (optional): `true` if the server handles
+    `robot/start_scope` and `robot/end_scope`. A server without it, or with
+    `false`, gets neither. The reference server states it when the session has a
+    Robot Framework execution of its own, unless it was started with
+    `--no-client-scopes`; see [Client scopes](#client-scopes).
 
 ### Library import
 
@@ -450,6 +461,57 @@ its type.
 
 A server that offers no access to its objects answers these requests with the
 code `-32601`.
+
+### Client scopes
+
+- **`StartScopeParams`**
+  - `kind`: string: `suite`, `test` or `keyword`; only user keywords are
+    reported, not library keywords or control structures.
+  - `id`: string: the id of the scope's result in Robot Framework, such as
+    `s1-t1-k2`. It is unique within the run, also for each call of a keyword in
+    a loop.
+  - `name`: string.
+  - `full_name`: string (optional): the name with those of the suites around
+    it, such as `Shop.Valid Login`.
+  - `doc`: string (optional).
+  - `tags`: list of strings (optional).
+  - `source`: string (optional): the file of the suite or test, or the file in
+    which the keyword is called.
+  - `lineno`: integer (optional): the line of the test or of the keyword call.
+  - `args`: list of strings (optional): the arguments of a keyword call as
+    written, such as `${user}`, unresolved.
+  - `assign`: list of strings (optional): the variables to which the call
+    assigns, as written, such as `${ok}=`.
+  - `owner`: string (optional): the name of the resource file that defines the
+    keyword, as in Robot Framework's result; none for a keyword of the suite file
+    itself.
+  - `type`: string (optional): `KEYWORD`, `SETUP` or `TEARDOWN`, where the
+    keyword runs.
+- **`EndScopeParams`**
+  - `kind`: string, as in `StartScopeParams`.
+  - `id`: string: the id from the start.
+  - `status`: string: `PASS`, `FAIL`, `SKIP` or `NOT RUN`.
+  - `message`: string (optional): the message of the result, such as a failure.
+  - `start_time`, `end_time`: strings (optional), in ISO 8601.
+- **`StartScopeResult`**, **`EndScopeResult`**: empty.
+
+The client sends both only to a server that stated `client_scopes`, and only
+while `rpc_client_scopes` is on. It waits for each answer before the run goes
+on, so the server has acted on the end of a test before the next test starts.
+Before each report and keyword call, it reports what the session has not
+learned yet: a new session gets the starts of the suites and the test that run,
+outermost first, and of the user keywords that the client saw start since the
+import. A suite in which the library is not imported, such as the folder around
+a suite file, starts before the first scope inside it and ends before the next
+scope outside it starts, or at the end of the run. An end comes before the
+client ends a session with `rpc_scope=TEST` or `SUITE` at that end.
+
+The reference server follows the scopes with Robot Framework's variable scopes,
+sets `${SUITE NAME}` and `${TEST NAME}`, and calls the listeners of the session's
+libraries for them; it answers after the listeners have returned. Warnings and
+errors that arise meanwhile, such as the failure of a listener, it sends as
+`robot/log` before the answer. An end of a scope that the session does not know
+changes nothing.
 
 ### Log messages
 

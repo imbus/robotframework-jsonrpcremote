@@ -280,6 +280,7 @@ async def test_run_server_async_dispatches_stdio(monkeypatch: pytest.MonkeyPatch
         send_tracebacks: bool,
         pickles: bool = True,
         object_access: bool = True,
+        client_scopes: bool = True,
     ) -> None:
         called["args"] = (remote_context, verbose, libraries, send_tracebacks)
 

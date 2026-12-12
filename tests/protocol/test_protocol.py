@@ -8,16 +8,20 @@ from jsonrpcpeer import JsonRpcErrorCode, JsonRpcResponseError
 from jsonrpcpeer.json_helpers import as_json, from_dict, from_json
 from robot_jsonrpcremote_protocol import (
     CALL_METHOD_REQUEST,
+    END_SCOPE_REQUEST,
     GET_ATTRIBUTE_REQUEST,
     OPERATION_REQUEST,
     OPERATIONS,
     RELEASE_REFERENCES_NOTIFICATION,
     SET_LOG_LEVEL_NOTIFICATION,
+    START_SCOPE_REQUEST,
     AnyType,
     ArgumentKind,
     CallMethodParams,
     ClientEndpoint,
     ClientInfo,
+    EndScopeParams,
+    EndScopeResult,
     ExitParams,
     FinalizeLibraryParams,
     FinalizeLibraryResult,
@@ -27,6 +31,7 @@ from robot_jsonrpcremote_protocol import (
     InitializedParams,
     InitializeParams,
     InitializeResult,
+    KeywordType,
     LibraryDefinition,
     LogParams,
     OperationParams,
@@ -35,11 +40,15 @@ from robot_jsonrpcremote_protocol import (
     RobotJsonRpcErrorCode,
     RunKeywordParams,
     RunKeywordResult,
+    ScopeKind,
+    ScopeStatus,
     ServerCapabilities,
     ServerEndpoint,
     SetLogLevelParams,
     ShutdownParams,
     ShutdownResult,
+    StartScopeParams,
+    StartScopeResult,
 )
 
 
@@ -138,6 +147,109 @@ def test_server_capabilities_without_shared_execution_read_none() -> None:
     assert result.capabilities is not None
     assert result.capabilities.shared_execution is None
     assert "shared_execution" not in as_json(ServerCapabilities(support_exit=True))
+
+
+def test_server_capabilities_read_client_scopes() -> None:
+    result = from_json('{"capabilities": {"support_exit": true, "client_scopes": true}}', InitializeResult)
+    assert result.capabilities is not None
+    assert result.capabilities.client_scopes is True
+    assert as_json(ServerCapabilities(client_scopes=True)) == '{"client_scopes": true}'
+
+
+def test_server_capabilities_without_client_scopes_read_none() -> None:
+    # A server without the field counts as not wanting the reports of the client's scopes.
+    result = from_json('{"capabilities": {"support_exit": true}}', InitializeResult)
+    assert result.capabilities is not None
+    assert result.capabilities.client_scopes is None
+    assert "client_scopes" not in as_json(ServerCapabilities(support_exit=True))
+
+
+def test_start_scope_params_read_and_write_as_json() -> None:
+    test = StartScopeParams(
+        kind=ScopeKind.TEST, id="s1-t1", name="Valid Login", full_name="Shop.Valid Login", tags=["smoke"]
+    )
+    keyword = StartScopeParams(
+        kind=ScopeKind.KEYWORD,
+        id="s1-t1-k1",
+        name="Login",
+        owner="common",
+        args=["${user}"],
+        assign=["${ok}="],
+        type=KeywordType.SETUP,
+    )
+
+    assert from_json(as_json(test), dict) == {
+        "kind": "test",
+        "id": "s1-t1",
+        "name": "Valid Login",
+        "full_name": "Shop.Valid Login",
+        "tags": ["smoke"],
+    }
+    assert from_json(as_json(keyword), dict) == {
+        "kind": "keyword",
+        "id": "s1-t1-k1",
+        "name": "Login",
+        "args": ["${user}"],
+        "assign": ["${ok}="],
+        "owner": "common",
+        "type": "SETUP",
+    }
+    assert from_dict(from_json(as_json(keyword), dict), StartScopeParams) == keyword
+    assert from_dict({"kind": "suite", "id": "s1", "name": "Shop"}, StartScopeParams).kind is ScopeKind.SUITE
+
+
+def test_end_scope_params_read_and_write_as_json() -> None:
+    params = EndScopeParams(kind=ScopeKind.TEST, id="s1-t1", status=ScopeStatus.FAIL, message="Login failed")
+
+    assert from_json(as_json(params), dict) == {
+        "kind": "test",
+        "id": "s1-t1",
+        "status": "FAIL",
+        "message": "Login failed",
+    }
+    assert from_dict({"kind": "keyword", "id": "s1-k1", "status": "NOT RUN"}, EndScopeParams) == EndScopeParams(
+        kind=ScopeKind.KEYWORD, id="s1-k1", status=ScopeStatus.NOT_RUN
+    )
+    assert [status.value for status in ScopeStatus] == ["PASS", "FAIL", "SKIP", "NOT RUN"]
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "sent", "wire_name", "result_type"),
+    [
+        (
+            "start_scope",
+            StartScopeParams(kind=ScopeKind.TEST, id="s1-t1", name="Valid Login"),
+            {"kind": "test", "id": "s1-t1", "name": "Valid Login"},
+            "robot/start_scope",
+            StartScopeResult,
+        ),
+        (
+            "end_scope",
+            EndScopeParams(kind=ScopeKind.TEST, id="s1-t1", status=ScopeStatus.PASS),
+            {"kind": "test", "id": "s1-t1", "status": "PASS"},
+            "robot/end_scope",
+            EndScopeResult,
+        ),
+    ],
+    ids=["start_scope", "end_scope"],
+)
+async def test_scope_reports_are_requests_of_the_server(
+    method: str, params: Any, sent: Any, wire_name: str, result_type: type[Any]
+) -> None:
+    seen: list[Any] = []
+
+    async def handler(raw: Any) -> Any:
+        seen.append(raw)
+        return {}
+
+    async with connected_peers() as peers:
+        peers.right.register_request_handler(wire_name, handler)
+        result = await asyncio.wait_for(getattr(peers.left.remote(ServerEndpoint), method)(params), 2)
+
+    assert (START_SCOPE_REQUEST, END_SCOPE_REQUEST) == ("robot/start_scope", "robot/end_scope")
+    assert seen == [sent]
+    # A request: the client gets an answer, so it knows that the server has acted on the report.
+    assert isinstance(result, result_type)
 
 
 def test_set_log_level_notification_roundtrip() -> None:

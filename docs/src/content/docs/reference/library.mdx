@@ -12,7 +12,7 @@ options of the client:
 Library    JsonRpcRemote    uri    library_name    *library_args
 ...        rpc_timeout=10.0    rpc_scope=SUITE
 ...        rpc_connect_retry_timeout=0    rpc_connect_retry_interval=1.0
-...        rpc_pickles=True    **library_kw_args
+...        rpc_pickles=True    rpc_client_scopes=True    **library_kw_args
 ```
 
 | Argument                     | Default                | Meaning |
@@ -25,6 +25,7 @@ Library    JsonRpcRemote    uri    library_name    *library_args
 | `rpc_connect_retry_timeout`  | `0`                    | How long to keep trying to connect while the server is not reachable, in seconds or as a time string such as `1 minute`. `0` turns connect retry off; see [Lost connections and connect retry](/robotframework-jsonrpcremote/guides/lost-connections/). |
 | `rpc_connect_retry_interval` | `1.0`                  | How long to wait between two attempts to connect, in seconds or as a time string. It must be greater than 0 when connect retry is on. |
 | `rpc_pickles`                | `True`                 | Whether the client reads and sends pickles, which carry Python objects that JSON cannot hold between Python peers. With `False`, it states no pickle protocol: an argument that needs a pickle fails the call, and a returned object without a form stays on the server as a [remote object](#remote-objects); see [Values](/robotframework-jsonrpcremote/reference/protocol/#values). |
+| `rpc_client_scopes`          | `True`                 | Whether the client reports the start and the end of each suite, test and user keyword to a server that offers to follow them, so that variable scopes and library listeners on the server follow the run; see [Scopes on the server](/robotframework-jsonrpcremote/guides/sessions/#scopes-on-the-server). With `False`, it reports none, and every keyword of the session runs in the same scopes on the server. |
 | `**library_kw_args`          | none                   | Named arguments of the remote library. |
 
 ## Arguments of the remote library
@@ -187,7 +188,7 @@ remote object:
 ## Options of the client
 
 The options `rpc_timeout`, `rpc_scope`, `rpc_connect_retry_timeout`,
-`rpc_connect_retry_interval` and `rpc_pickles` belong to `JsonRpcRemote` itself and do not reach
+`rpc_connect_retry_interval`, `rpc_pickles` and `rpc_client_scopes` belong to `JsonRpcRemote` itself and do not reach
 the remote library, so they can be mixed with its named arguments:
 
 ```text

@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping, S
 from dataclasses import dataclass, fields
 from enum import Enum
 from threading import Event, Lock, RLock, Thread, current_thread
-from typing import Any, ClassVar, TypeVar, cast
+from typing import Any, ClassVar, TypeAlias, TypeVar, cast
 from urllib.parse import urlparse
 
 from robot import result, running
@@ -25,7 +25,7 @@ from robot.api.interfaces import Arguments, Tags, TypeHints
 from robot.errors import RemoteError
 from robot.libraries.BuiltIn import BuiltIn, RobotNotRunningError
 from robot.output.librarylogger import LOGGING_THREADS
-from robot.utils import DotDict, secs_to_timestr, timestr_to_secs
+from robot.utils import DotDict, safe_str, secs_to_timestr, timestr_to_secs
 
 from jsonrpcpeer import (
     JsonRpcPeer,
@@ -50,6 +50,7 @@ from robot_jsonrpcremote_protocol import (
     ClientCapabilities,
     ClientEndpoint,
     ClientInfo,
+    EndScopeParams,
     ExitParams,
     FinalizeLibraryParams,
     GetAttributeParams,
@@ -57,6 +58,7 @@ from robot_jsonrpcremote_protocol import (
     InitializedParams,
     InitializeParams,
     KeywordDefinition,
+    KeywordType,
     LibraryDefinition,
     LogParams,
     OperationParams,
@@ -70,11 +72,14 @@ from robot_jsonrpcremote_protocol import (
     RunKeywordErrorMode,
     RunKeywordParams,
     RunKeywordResult,
+    ScopeKind,
+    ScopeStatus,
     ServerCapabilities,
     ServerEndpoint,
     ServerInfo,
     SetLogLevelParams,
     ShutdownParams,
+    StartScopeParams,
     UnresolvedType,
     ValueCannotTravelError,
     ValueDoesNotFitError,
@@ -839,6 +844,87 @@ def _definition_changes(registered: LibraryDefinition | None, current: LibraryDe
     return "" if registered.keywords == current.keywords else "the order of the keywords changed"
 
 
+# A scope of the client's run, by its result in Robot Framework.
+_ScopeResult: TypeAlias = result.TestSuite | result.TestCase | result.Keyword
+
+# A report of a scope's start or end to the server.
+_ScopeReport: TypeAlias = StartScopeParams | EndScopeParams
+
+
+def _kind_of(scope: _ScopeResult) -> ScopeKind:
+    if isinstance(scope, result.TestSuite):
+        return ScopeKind.SUITE
+    if isinstance(scope, result.TestCase):
+        return ScopeKind.TEST
+    return ScopeKind.KEYWORD
+
+
+def _suites_and_test(node: Any) -> list[_ScopeResult]:
+    """The suites and the test that run around ``node``, a result of Robot Framework and one of them itself, outermost
+    first. Its ``parent`` chain reaches the outermost suite, also through the suites that do not import the library."""
+    scopes: list[_ScopeResult] = []
+    while node is not None:
+        if isinstance(node, (result.TestSuite, result.TestCase)):
+            scopes.append(node)
+        node = node.parent
+    scopes.reverse()
+    return scopes
+
+
+def _start_of_suite_or_test(scope: "result.TestSuite | result.TestCase") -> StartScopeParams:
+    source = str(scope.source) if scope.source else None
+    if isinstance(scope, result.TestSuite):
+        return StartScopeParams(
+            kind=ScopeKind.SUITE,
+            id=scope.id,
+            name=scope.name,
+            full_name=scope.full_name,
+            doc=scope.doc or None,
+            source=source,
+        )
+    return StartScopeParams(
+        kind=ScopeKind.TEST,
+        id=scope.id,
+        name=scope.name,
+        full_name=scope.full_name,
+        doc=scope.doc or None,
+        tags=list(scope.tags) or None,
+        source=source,
+        lineno=scope.lineno,
+    )
+
+
+def _start_of_keyword(data: running.Keyword, scope: result.Keyword) -> StartScopeParams:
+    """The start of a user keyword: arguments and assignment as written, the place of the call, as listeners get it."""
+    keyword_type = scope.type if scope.type in (item.value for item in KeywordType) else KeywordType.KEYWORD
+    return StartScopeParams(
+        kind=ScopeKind.KEYWORD,
+        id=scope.id,
+        name=scope.name or "",
+        full_name=scope.full_name,
+        doc=scope.doc or None,
+        tags=list(scope.tags) or None,
+        source=str(data.source) if data.source else None,
+        lineno=data.lineno,
+        args=[arg if isinstance(arg, str) else safe_str(arg) for arg in scope.args],
+        assign=list(data.assign),
+        owner=scope.owner,
+        type=KeywordType(keyword_type),
+    )
+
+
+def _end_of(scope: _ScopeResult) -> EndScopeParams:
+    status = scope.status if scope.status in (item.value for item in ScopeStatus) else ScopeStatus.FAIL
+    return EndScopeParams(
+        kind=_kind_of(scope),
+        id=scope.id,
+        status=ScopeStatus(status),
+        message=scope.message or None,
+        start_time=scope.start_time.isoformat() if scope.start_time is not None else None,
+        end_time=scope.end_time.isoformat() if scope.end_time is not None else None,
+    )
+
+
 def _report_peer_problem(log_sink: _LogSink, uri: str, problem: str) -> None:
     """Write a problem that the peer reports to Robot Framework: it drops what the peer logs on the worker thread."""
     log_sink.submit(f"Problem with a message from '{uri}': {problem}", "ERROR", False, None)
@@ -1046,10 +1132,18 @@ class _Session:
         log_sink: _LogSink | None = None,
         log_level: str | None = None,
         pickles: bool = True,
+        client_scopes: bool = True,
     ) -> None:
         self._uri = uri
         # Whether the client reads pickles; with rpc_pickles=False, it states none in `initialize`.
         self.reads_pickles = pickles
+        # Whether the client may report its scopes; with rpc_client_scopes=False, it reports none.
+        self._client_scopes = client_scopes
+        # Whether the session gets the reports of the client's scopes: the server offered them in `initialize`.
+        self.follows_scopes = False
+        # The scopes whose start the session got and whose end it did not, outermost first; only used on the test
+        # thread.
+        self.known_scopes: list[_ScopeResult] = []
         # The value format that the session agreed with the server in `initialize`.
         self.value_format = ValueFormat()
         self._library_name = library_name
@@ -1188,6 +1282,11 @@ class _Session:
 
         self.server_capabilities = initialize_result.capabilities
         self.server_info = initialize_result.server_info
+        self.follows_scopes = (
+            self._client_scopes
+            and initialize_result.capabilities is not None
+            and initialize_result.capabilities.client_scopes is True
+        )
         own = pickle.HIGHEST_PROTOCOL if self.reads_pickles else None
         theirs = initialize_result.capabilities.pickle_protocol if initialize_result.capabilities else None
         self.value_format = ValueFormat(
@@ -1385,8 +1484,22 @@ class _Session:
     def _closed_error(self) -> ConnectionError:
         return ConnectionError(f"Connection to '{self._uri}' is closed")
 
+    async def report_scopes(self, reports: Sequence[_ScopeReport]) -> None:
+        """Report starts and ends of the client's scopes, in order, each after the answer to the one before."""
+        server = self.client_endpoint.server
+        for report in reports:
+            if isinstance(report, StartScopeParams):
+                await server.start_scope(report)
+            else:
+                await server.end_scope(report)
+
     async def run_keyword(
-        self, name: str, args: list[Any], named: dict[str, Any], log_level: str | None = None
+        self,
+        name: str,
+        args: list[Any],
+        named: dict[str, Any],
+        log_level: str | None = None,
+        scope_reports: Sequence[_ScopeReport] = (),
     ) -> RunKeywordResult:
         if self.library_token is None:
             raise RuntimeError("Library token is not initialized yet")
@@ -1394,6 +1507,8 @@ class _Session:
         # Releases that are pending go ahead of the request, whether or not their own flush has run yet.
         await self.references.flush()
         await self.client_endpoint.report_log_level(log_level)
+        # The session knows the scopes in which the keyword runs before it runs.
+        await self.report_scopes(scope_reports)
         return await self._result_of(
             self.client_endpoint.server.run_keyword(
                 RunKeywordParams(library_token=self.library_token, name=name, args=args, kwargs=named)
@@ -1474,6 +1589,7 @@ class JsonRpcRemote:
         rpc_connect_retry_timeout: float | str = 0,
         rpc_connect_retry_interval: float | str = 1.0,
         rpc_pickles: bool = True,
+        rpc_client_scopes: bool = True,
         **library_kw_args: Any,
     ) -> None:
         # First: __del__ runs even if the options below are rejected.
@@ -1492,6 +1608,10 @@ class JsonRpcRemote:
         if self._retry_timeout > 0 and self._retry_interval <= 0:
             raise ValueError("Invalid value for rpc_connect_retry_interval: must be greater than 0 with connect retry.")
         self._pickles = rpc_pickles
+        self._client_scopes = rpc_client_scopes
+        # The user keywords that run, with the data of their calls, as far as the listener saw them start since the
+        # import; outermost first.
+        self._user_keywords: list[tuple[result.Keyword, running.Keyword]] = []
 
         self._library_name = library_name
         self._library_args = library_args
@@ -1605,6 +1725,7 @@ class JsonRpcRemote:
             self._log_sink,
             _robot_log_level(),
             pickles=self._pickles,
+            client_scopes=self._client_scopes,
         )
         session.start()
 
@@ -1641,14 +1762,96 @@ class JsonRpcRemote:
             # Log messages from the end of the session, e.g. while the server finalized the library.
             self._log_sink.drain()
 
-    # Also without a stored session: a lost connection or a changed library definition ends with the scope.
-    def _end_test(self, data: running.TestCase, result: result.TestCase) -> None:
+    def _running_scopes(self, around: Any) -> list[_ScopeResult]:
+        """The client's scopes that run: the suites and the test around the result ``around``, and the user keywords
+        that the listener saw start since the import; outermost first."""
+        return [*_suites_and_test(around), *(keyword for keyword, _ in self._user_keywords)]
+
+    def _start_of(self, scope: _ScopeResult) -> StartScopeParams:
+        if isinstance(scope, result.Keyword):
+            data = next(data for keyword, data in self._user_keywords if keyword is scope)
+            return _start_of_keyword(data, scope)
+        return _start_of_suite_or_test(scope)
+
+    def _scope_reports(self, session: _Session, running_scopes: list[_ScopeResult]) -> list[_ScopeReport]:
+        """The reports that bring what ``session`` knows of the client's scopes to ``running_scopes``.
+
+        The ends of the scopes that it knows and that no longer run come first, innermost first, then the starts of
+        the scopes that run and that it does not know, outermost first. This also covers the scopes whose events the
+        listener does not get: suites that do not import the library, and those that ran before a session started.
+        """
+        known = session.known_scopes
+        same = 0
+        for known_scope, running_scope in zip(known, running_scopes):
+            if known_scope is not running_scope:
+                break
+            same += 1
+        reports: list[_ScopeReport] = [_end_of(scope) for scope in reversed(known[same:])]
+        reports += [self._start_of(scope) for scope in running_scopes[same:]]
+        known[same:] = running_scopes[same:]
+        return reports
+
+    def _report_scopes(self, around: Any) -> None:
+        """Report what changed in the client's scopes to the session that follows them, and wait for the answers;
+        ``around`` is the result of the innermost suite or test that runs, or ``None``.
+
+        Called by the listener on the test thread; starts no session. The messages that the server sends meanwhile,
+        such as the failure of a listener on the server, are written after the answers, on the test thread.
+        """
+        session = self.__session
+        if session is None or not session.follows_scopes or session.lost:
+            return
+        reports = self._scope_reports(session, self._running_scopes(around))
+        if not reports:
+            return
+        try:
+            session.submit(session.report_scopes(reports)).result()
+        except JsonRpcResponseError as error:
+            raise _response_failure(error) from None
+        except ConnectionError:
+            if not session.lost:
+                raise
+            # The next keyword call reports the loss; the session that replaces it learns the scopes that run.
+        finally:
+            self._log_sink.drain()
+
+    def _start_suite(self, data: running.TestSuite, scope: result.TestSuite) -> None:
+        self._report_scopes(scope)
+
+    def _start_test(self, data: running.TestCase, scope: result.TestCase) -> None:
+        self._report_scopes(scope)
+
+    def _start_user_keyword(self, data: running.Keyword, implementation: Any, scope: result.Keyword) -> None:
+        if not self._client_scopes:
+            return
+        self._user_keywords.append((scope, data))
+        self._report_scopes(scope.parent)
+
+    def _end_user_keyword(self, data: running.Keyword, implementation: Any, scope: result.Keyword) -> None:
+        # A keyword that started before the import is not among them.
+        for index in range(len(self._user_keywords) - 1, -1, -1):
+            if self._user_keywords[index][0] is scope:
+                del self._user_keywords[index:]
+                break
+        else:
+            return
+        self._report_scopes(scope.parent)
+
+    # Also without a stored session: a lost connection or a changed library definition ends with the scope. The end
+    # is reported first, so that the session hears the real end and not the end of the session.
+    def _end_test(self, data: running.TestCase, scope: result.TestCase) -> None:
+        self._report_scopes(scope.parent)
         if self._scope == SessionScope.TEST:
             self._stop_session()
 
-    def _end_suite(self, data: running.TestSuite, result: result.TestSuite) -> None:
+    def _end_suite(self, data: running.TestSuite, scope: result.TestSuite) -> None:
+        self._report_scopes(scope.parent)
         if self._scope == SessionScope.SUITE:
             self._stop_session()
+
+    def _close(self) -> None:
+        # The end of the run for this library: the suites around it whose ends the listener does not get end, too.
+        self._report_scopes(None)
 
     @property
     def _library_definition(self) -> LibraryDefinition:
@@ -1732,6 +1935,14 @@ class JsonRpcRemote:
         # Without a path, Robot Framework would pair the line with the source file of this library.
         return f"{keyword.source}:{keyword.lineno}" if keyword.source and keyword.lineno else keyword.source
 
+    def _scope_reports_before_call(self, session: _Session) -> list[_ScopeReport]:
+        """What a session that follows the scopes must learn before a keyword call, such as a new session after a
+        reconnect or after the end of an rpc_scope."""
+        context = running.context.EXECUTION_CONTEXTS.current
+        if not session.follows_scopes or context is None:
+            return []
+        return self._scope_reports(session, self._running_scopes(context.test or context.suite))
+
     async def run_keyword(self, name: str, args: Sequence[Any], named: Mapping[str, Any]) -> Any:
         # Read once: the call stays with this session, and the `finally` cannot start a new one.
         session = self._session
@@ -1742,10 +1953,13 @@ class JsonRpcRemote:
         )
         # Before anything is sent: an argument that may not travel fails the call here.
         encoded_args, encoded_named = _encode_arguments(session, keyword, args, named, self._declared_type)
+        scope_reports = self._scope_reports_before_call(session)
         self._log_sink.attach(asyncio.get_event_loop())
         try:
             result = await asyncio.wrap_future(
-                session.submit(session.run_keyword(name, encoded_args, encoded_named, _robot_log_level()))
+                session.submit(
+                    session.run_keyword(name, encoded_args, encoded_named, _robot_log_level(), scope_reports)
+                )
             )
 
             if result.error is not None:

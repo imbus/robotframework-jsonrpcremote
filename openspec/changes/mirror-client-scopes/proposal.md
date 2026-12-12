@@ -43,6 +43,6 @@ _None._
 
 - **Code:** the requests, their params and the capability in the protocol package's `__init__.py`; the client's listener methods, the reports and the import argument in `src/JsonRpcRemote/__init__.py`; the endpoint and the runner in `packages/server/src/robot_jsonrpcremote_server/` (`_endpoint.py`, `_runner.py`), which follow the scopes and call the listeners in the runner thread, and the option in `__main__.py` and `_settings.py`.
 - **Wire format:** two requests and one field of `ServerCapabilities`. A server without the field gets no reports.
-- **Performance:** each report is a round trip, for every suite, test and user keyword of the run and for every session that follows them, about 0.2 ms on Linux on the same machine and more over a network. `rpc_client_scopes` and `--no-client-scopes` turn it off.
+- **Performance:** each report is a round trip, for every suite, test and user keyword of the run and for every session that follows them, about 0.35 ms on Linux on the same machine, about as long as the call of a remote keyword, and more over a network. `rpc_client_scopes` and `--no-client-scopes` turn it off.
 - **Builds on:** `add-session-processes`, which runs each session in a Robot Framework process of its own, and `add-remote-object-access`; both are archived.
 - **Users:** suites whose remote libraries use variable scopes, such as BareMetal's `Set Root`, or library listeners, such as a library that closes what a test opened, behave remotely as locally.

@@ -45,6 +45,7 @@ class ServerControl:
         pickles: bool = True,
         object_access: bool = True,
         session_processes: bool = True,
+        client_scopes: bool = True,
     ) -> None:
         """Start the real server as a subprocess and wait until it accepts connections.
 
@@ -52,9 +53,9 @@ class ServerControl:
         With ``wait`` false, it returns at once, so that calls can be made while the server starts.
         With ``pipe``, the server listens on the pipe of that name, with ``--pipe-server``, instead of a port.
         With ``pickles`` false, the server is started with ``--no-pickles``, with ``object_access`` false, with
-        ``--no-object-access``, and with ``session_processes`` false, with ``--no-session-processes``, so that all
-        its sessions run in one Robot Framework execution. ``pythonpath`` may hold several folders,
-        separated as in ``PYTHONPATH``.
+        ``--no-object-access``, with ``session_processes`` false, with ``--no-session-processes``, so that all
+        its sessions run in one Robot Framework execution, and with ``client_scopes`` false, with
+        ``--no-client-scopes``. ``pythonpath`` may hold several folders, separated as in ``PYTHONPATH``.
         """
         if self._process is not None:
             raise RuntimeError("JSON-RPC server is already running")
@@ -69,6 +70,8 @@ class ServerControl:
             command += ["--no-object-access"]
         if not session_processes:
             command += ["--no-session-processes"]
+        if not client_scopes:
+            command += ["--no-client-scopes"]
         # Several folders are separated as in PYTHONPATH.
         for folder in pythonpath.split(os.pathsep) if pythonpath else ():
             command += ["--pythonpath", folder]

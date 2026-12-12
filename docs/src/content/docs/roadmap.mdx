@@ -43,6 +43,10 @@ welcome as
   clients do not wait for each other and share no library instance or state;
   `--no-session-processes` runs all sessions in one Robot Framework execution;
   see [Sessions in processes of their own](/robotframework-jsonrpcremote/reference/server/#sessions-in-processes-of-their-own).
+- Follows the client's suites, tests and user keywords: variables that a remote
+  library sets end with the client's test, user keyword or suite, and the
+  listeners of the remote libraries hear their start and end; see
+  [Scopes on the server](/robotframework-jsonrpcremote/guides/sessions/#scopes-on-the-server).
 - Listens on a TCP port or on a pipe, or serves the client that started it over
   a pipe or over its stdin and stdout; see the
   [server options](/robotframework-jsonrpcremote/reference/server/).
