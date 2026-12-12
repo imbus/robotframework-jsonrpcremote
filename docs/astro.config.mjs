@@ -31,6 +31,7 @@ export default defineConfig({
 						'guides/sessions',
 						'guides/values-and-types',
 						'guides/failures',
+						'guides/log-messages',
 						'guides/lost-connections',
 						'guides/container',
 						'guides/several-libraries',

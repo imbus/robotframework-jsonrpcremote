@@ -1,0 +1,52 @@
+---
+title: Log messages and screenshots
+description: How the HTML messages of a remote library reach the Robot Framework log, and how libraries put their screenshots into it.
+---
+
+The log messages of a remote keyword appear in `log.html` under the keyword
+while it runs, at the log level of the suite, as for a library that runs
+locally; see
+[Run the suite](/robotframework-jsonrpcremote/getting-started/#run-the-suite).
+
+## HTML messages
+
+A message that a library logs as HTML, with `html=True` or with `*HTML*` in
+front of it, reaches the log as it is, and `log.html` shows it as HTML.
+
+## Screenshots
+
+Let the libraries embed their screenshots in the message. An embedded
+screenshot travels inside the message, so `log.html` shows it wherever the
+server runs. A screenshot that a library saves as a file stays on the machine
+of the server, below the `${OUTPUT_DIR}` of the server: the message only links
+to it, and `log.html` looks for the file next to itself.
+
+[Browser](https://robotframework-browser.org/) embeds a screenshot with
+`EMBED` as the file name. With `run_on_failure`, it also embeds the screenshot
+that it takes when a keyword fails:
+
+```text
+*** Settings ***
+Library    JsonRpcRemote    uri=tcp://127.0.0.1:8271    library_name=Browser
+...        run_on_failure=Take Screenshot \ EMBED
+
+
+*** Test Cases ***
+Example
+    New Page    https://example.com
+    Take Screenshot    EMBED
+```
+
+[SeleniumLibrary](https://github.com/robotframework/SeleniumLibrary) embeds its
+screenshots with `screenshot_root_directory=EMBED`: those of
+`Capture Page Screenshot` and `Capture Element Screenshot` without a file name,
+and the one that it takes when a keyword fails:
+
+```text
+*** Settings ***
+Library    JsonRpcRemote    uri=tcp://127.0.0.1:8271    library_name=SeleniumLibrary
+...        screenshot_root_directory=EMBED
+```
+
+A library of your own embeds an image as a `data:` URI in an HTML message, such
+as `<img src="data:image/png;base64,...">`.
