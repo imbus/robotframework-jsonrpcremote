@@ -21,6 +21,7 @@ from fake_server import wait_until
 from jsonrpcpeer import JsonRpcPeer, JsonRpcResponseError
 from robot_jsonrpcremote_protocol import (
     CALL_METHOD_REQUEST,
+    END_SCOPE_REQUEST,
     FINALIZE_LIBRARY_REQUEST,
     GET_ATTRIBUTE_REQUEST,
     IMPORT_LIBRARY_REQUEST,
@@ -32,9 +33,12 @@ from robot_jsonrpcremote_protocol import (
     RELEASE_REFERENCES_NOTIFICATION,
     RUN_KEYWORD_REQUEST,
     SET_LOG_LEVEL_NOTIFICATION,
+    START_SCOPE_REQUEST,
     ArgumentKind,
     CallMethodParams,
     ClientCapabilities,
+    EndScopeParams,
+    EndScopeResult,
     FinalizeLibraryParams,
     FinalizeLibraryResult,
     GetAttributeParams,
@@ -53,9 +57,13 @@ from robot_jsonrpcremote_protocol import (
     RunKeywordErrorMode,
     RunKeywordParams,
     RunKeywordResult,
+    ScopeKind,
+    ScopeStatus,
     ServerCapabilities,
     ServerInfo,
     SetLogLevelParams,
+    StartScopeParams,
+    StartScopeResult,
 )
 from robot_jsonrpcremote_server.__version__ import __version__
 
@@ -376,6 +384,103 @@ class SharedLib:
         return len(cart.items)
 """
 
+IMPORT_WARNING_LIBRARY = """\
+from robot.api import logger
+
+logger.warn("ImportWarningLib: warning at the import of the module")
+
+
+class ImportWarningLib:
+    ROBOT_LIBRARY_SCOPE = "GLOBAL"
+
+    def __init__(self):
+        logger.warn("no configuration found")
+        logger.info("ImportWarningLib: info in the constructor")
+        logger.debug("ImportWarningLib: debug in the constructor")
+
+    def ping(self):
+        return "pong"
+"""
+
+# Only for the test of a server with one execution, which imports a GLOBAL library and its module once.
+ONE_CLIENT_WARNING_LIBRARY = """\
+from robot.api import logger
+
+
+class OneClientWarningLib:
+    ROBOT_LIBRARY_SCOPE = "GLOBAL"
+
+    def __init__(self):
+        logger.warn("OneClientWarningLib: warning in the constructor")
+"""
+
+FAILING_IMPORT_LIBRARY = """\
+from robot.api import logger
+
+
+class FailingImportLib:
+    def __init__(self):
+        logger.warn("FailingImportLib: warning before the failure")
+        raise RuntimeError("cannot start")
+"""
+
+# A keyword that gives a type to an argument that it does not have, which Robot Framework cannot create.
+BROKEN_KEYWORD_LIBRARY = """\
+from robot.api.deco import keyword
+
+
+class BrokenKeywordLib:
+    @keyword(types={"missing": int})
+    def add_items(self, count):
+        pass
+
+    def ping(self):
+        return "pong"
+"""
+
+# A library whose constructor counts its calls; formatted with its name and its scope.
+COUNTING_LIBRARY = """\
+class {name}:
+    ROBOT_LIBRARY_SCOPE = "{scope}"
+    created = 0
+
+    def __init__(self):
+        type(self).created += 1
+
+    def instances(self):
+        return type(self).created
+
+    def instance_id(self):
+        return id(self)
+"""
+
+COUNTING_LISTENER_LIBRARY = """\
+class _Listener:
+    ROBOT_LISTENER_API_VERSION = 3
+
+    def __init__(self, ended):
+        self.ended = ended
+
+    def end_test(self, data, result):
+        self.ended.append(result.name)
+
+
+class CountingListenerLib:
+    ROBOT_LIBRARY_SCOPE = "TEST"
+    created = 0
+    ended = []
+
+    def __init__(self):
+        CountingListenerLib.created += 1
+        self.ROBOT_LIBRARY_LISTENER = _Listener(CountingListenerLib.ended)
+
+    def instances(self):
+        return CountingListenerLib.created
+
+    def ended_tests(self):
+        return list(CountingListenerLib.ended)
+"""
+
 # The libraries of the Robot tests, among them ReferencesLib and its types.
 _ATESTS_LIBRARIES = Path(__file__).resolve().parents[2] / "atests" / "libraries"
 
@@ -448,6 +553,19 @@ def library_directory(tmp_path_factory: pytest.TempPathFactory) -> Path:
     (directory / "MarkedLib.py").write_text(MARKED_LIBRARY)
     (directory / "MessageCacheLib.py").write_text(MESSAGE_CACHE_LIBRARY)
     (directory / "SharedLib.py").write_text(SHARED_LIBRARY)
+    (directory / "ImportWarningLib.py").write_text(IMPORT_WARNING_LIBRARY)
+    (directory / "OneClientWarningLib.py").write_text(ONE_CLIENT_WARNING_LIBRARY)
+    (directory / "FailingImportLib.py").write_text(FAILING_IMPORT_LIBRARY)
+    (directory / "BrokenKeywordLib.py").write_text(BROKEN_KEYWORD_LIBRARY)
+    for name, scope in (
+        ("CountingTestLib", "TEST"),
+        ("CountingSuiteLib", "SUITE"),
+        ("CountingGlobalLib", "GLOBAL"),
+        # Only for the test of a server with one execution, which keeps the count of a module.
+        ("SharedCountingLib", "GLOBAL"),
+    ):
+        (directory / f"{name}.py").write_text(COUNTING_LIBRARY.format(name=name, scope=scope))
+    (directory / "CountingListenerLib.py").write_text(COUNTING_LISTENER_LIBRARY)
     return directory
 
 
@@ -498,6 +616,12 @@ def references_server(library_directory: Path) -> Iterator[_Server]:
 @pytest.fixture(scope="module")
 def server_with_one_execution(library_directory: Path) -> Iterator[_Server]:
     with _running_server(library_directory, "--no-session-processes", "EndToEndLib") as running:
+        yield running
+
+
+@pytest.fixture(scope="module")
+def server_with_one_execution_without_libraries(library_directory: Path) -> Iterator[_Server]:
+    with _running_server(library_directory, "--no-session-processes") as running:
         yield running
 
 
@@ -1980,3 +2104,145 @@ async def test_references_stay_usable_with_no_object_access(server_without_objec
     assert cart["type"] == "references_types.Cart"
     assert count == 1
     assert same.error is None
+
+
+# --- messages of a library import ------------------------------------------------
+
+
+def _logged(session: _Session) -> list[tuple[str, str]]:
+    return [(params.level.value if params.level else "INFO", params.message) for params in session.log_params]
+
+
+async def test_a_warning_in_the_constructor_reaches_the_importing_client(server_without_libraries: _Server) -> None:
+    async with _connection(server_without_libraries.port) as session:
+        await session.handshake()
+        await session.import_library("ImportWarningLib")
+        # The handler of the notification ran before the answer to the import arrived.
+        logged = _logged(session)
+
+    assert ("WARN", "no configuration found") in logged
+
+
+async def test_a_warning_at_the_import_of_the_module_reaches_the_importing_client(
+    server_without_libraries: _Server,
+) -> None:
+    async with _connection(server_without_libraries.port) as session:
+        await session.handshake()
+        await session.import_library("ImportWarningLib")
+        logged = _logged(session)
+
+    assert ("WARN", "ImportWarningLib: warning at the import of the module") in logged
+
+
+async def test_an_error_about_a_keyword_that_robot_framework_cannot_create_reaches_the_client(
+    server_without_libraries: _Server,
+) -> None:
+    async with _connection(server_without_libraries.port) as session:
+        await session.handshake()
+        await session.import_library("BrokenKeywordLib")
+        logged = _logged(session)
+
+    errors = [message for level, message in logged if level == "ERROR"]
+    assert len(errors) == 1
+    assert errors[0].startswith("Error in library 'BrokenKeywordLib': Adding keyword")
+
+
+async def test_messages_of_an_import_below_warn_stay_on_the_server(server_without_libraries: _Server) -> None:
+    async with _connection(server_without_libraries.port) as session:
+        await session.handshake(log_level="DEBUG")
+        await session.import_library("ImportWarningLib")
+        logged = _logged(session)
+
+    assert {level for level, _ in logged} == {"WARN"}
+    assert not [message for _, message in logged if message.startswith("Imported library")]
+
+
+async def test_the_warning_of_an_import_that_fails_comes_before_the_error(server_without_libraries: _Server) -> None:
+    async with _connection(server_without_libraries.port) as session:
+        await session.handshake()
+        error = await _error_of(session.import_library("FailingImportLib"))
+        logged = _logged(session)
+
+    assert "cannot start" in error.message
+    assert ("WARN", "FailingImportLib: warning before the failure") in logged
+
+
+async def test_only_the_importing_client_gets_the_warnings_of_an_import(
+    server_with_one_execution_without_libraries: _Server,
+) -> None:
+    port = server_with_one_execution_without_libraries.port
+    async with _session(port) as other, _connection(port) as importing:
+        await importing.handshake()
+        await importing.import_library("OneClientWarningLib")
+        # A request of the other client after the import: a message for it would have arrived before the answer.
+        await other.run_keyword("Paint", ["RED"])
+        importing_logged, other_logged = _logged(importing), _logged(other)
+
+    assert ("WARN", "OneClientWarningLib: warning in the constructor") in importing_logged
+    assert not [message for _, message in other_logged if "OneClientWarningLib" in message]
+
+
+# --- instances of an imported library --------------------------------------------
+
+
+async def _keyword_result(session: _Session, name: str) -> Any:
+    result = await session.run_keyword(name)
+    assert result.error is None, result.error
+    return result.result
+
+
+async def test_an_import_creates_a_library_with_the_scope_test_twice(server_without_libraries: _Server) -> None:
+    async with _session(server_without_libraries.port, library="CountingTestLib") as session:
+        first = await _keyword_result(session, "Instance Id")
+        second = await _keyword_result(session, "Instance Id")
+        instances = await _keyword_result(session, "Instances")
+
+    assert instances == 2
+    assert first == second
+
+
+async def test_an_import_creates_a_library_with_the_scope_suite_twice(server_without_libraries: _Server) -> None:
+    async with _session(server_without_libraries.port, library="CountingSuiteLib") as session:
+        instances = await _keyword_result(session, "Instances")
+
+    assert instances == 2
+
+
+async def test_an_import_creates_a_library_with_the_scope_global_once(server_without_libraries: _Server) -> None:
+    async with _session(server_without_libraries.port, library="CountingGlobalLib") as session:
+        instances = await _keyword_result(session, "Instances")
+
+    assert instances == 1
+
+
+async def test_the_listener_of_a_library_with_the_scope_test_hears_the_end_of_a_test(
+    server_without_libraries: _Server,
+) -> None:
+    async with _session(server_without_libraries.port, library="CountingListenerLib") as session:
+        for kind, id, name in ((ScopeKind.SUITE, "s1", "Shop"), (ScopeKind.TEST, "s1-t1", "First")):
+            await session.peer.send_request_typed(
+                StartScopeResult, START_SCOPE_REQUEST, StartScopeParams(kind=kind, id=id, name=name)
+            )
+        await session.peer.send_request_typed(
+            EndScopeResult, END_SCOPE_REQUEST, EndScopeParams(kind=ScopeKind.TEST, id="s1-t1", status=ScopeStatus.PASS)
+        )
+        ended = await _keyword_result(session, "Ended Tests")
+        instances = await _keyword_result(session, "Instances")
+
+    assert ended == ["First"]
+    assert instances == 3
+
+
+async def test_a_global_library_in_one_execution_is_created_once_for_two_clients(
+    server_with_one_execution_without_libraries: _Server,
+) -> None:
+    port = server_with_one_execution_without_libraries.port
+    async with (
+        _session(port, library="SharedCountingLib") as first,
+        _session(port, library="SharedCountingLib") as second,
+    ):
+        ids = [await _keyword_result(first, "Instance Id"), await _keyword_result(second, "Instance Id")]
+        instances = await _keyword_result(second, "Instances")
+
+    assert instances == 1
+    assert ids[0] == ids[1]

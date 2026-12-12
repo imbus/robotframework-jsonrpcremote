@@ -47,12 +47,12 @@ Why only during an import: that is where the messages get lost. During a keyword
 `_robot_import_library` no longer calls `namespace.import_library` with the token as the alias. It takes the same steps itself:
 
 - It makes an `Import` of the library with the name and the arguments, resolves the name with `namespace._resolve_name`, as today, and imports with `IMPORTER.import_library` without an alias, so Robot Framework's cache stays as it is.
-- It makes the copy for the token as `TestLibrary.copy` does, with the code, a copy of the arguments of the constructor, the token as the name, the real name, the source and the logger, and copies of the keywords, but it gives the copy the instance attribute of the library as it is, possibly none, instead of reading the `instance` property, and what the library knows of its listeners (`_has_listeners`). Neither creates an instance.
+- It makes the copy for the token as `TestLibrary.copy` does, with the code, a copy of the arguments of the constructor, the token as the name, the real name, the source and the logger, and copies of the keywords, but it gives the copy the instance attribute of the library as it is, possibly none, instead of reading the `instance` property, which would create one.
 - It calls `LOGGER.library_import`, stores the copy under the token in the keyword store, and calls `start_suite()` of its scope manager, but not `start_test()`.
 
 Without `start_test()`: the server's internal test lasts as long as the session, and a suite imports its libraries in its settings, outside a test. `start_test()` only made the instance of `start_suite()` an unused one and added an instance for a library with a listener. Finalizing a library calls `end_suite()` of its scope manager, which takes back the one instance that `start_suite()` kept aside. Probed with this change: a `TEST` library with a listener still hears the end of the client's tests, now with three instances.
 
-The definition still creates the instance of the session, when it reads the sources of the keywords, on purpose: the constructor of that instance then runs during the import, so its warnings reach the client with the import.
+The instance of the session is still created during the import, on purpose: `start_suite()` creates it when it asks the copy for its listeners, or the definition does when it reads the sources of the keywords. The constructor of that instance then runs during the import, so its warnings reach the client with the import. Giving the copy what the library already knows of its listeners (`_has_listeners`) was considered: it only moves the creation of that instance from `start_suite()` to the definition, and the tests showed no other difference, so the copy leaves it out.
 
 Afterwards, one import creates a `GLOBAL` library once, a `SUITE` or `TEST` library twice, and a `TEST` library with a listener three times; probed.
 
@@ -64,7 +64,7 @@ Alternatives:
 
 ## Risks / Trade-offs
 
-- [The import uses Robot Framework's internals: `IMPORTER` from `robot.running.namespace`, `Namespace._resolve_name`, `_kw_store`, `_running_test`, and `_instance`, `_has_listeners` and `_logger` of `TestLibrary`] → The same in 7.2 to 7.5, checked in their sources; the tests run on every version of the test matrix.
+- [The import uses Robot Framework's internals: `IMPORTER` from `robot.running.namespace`, `Namespace._resolve_name`, `_kw_store`, and `_instance` and `_logger` of `TestLibrary`] → The same in 7.2 to 7.5, checked in their sources; the tests run on every version of the test matrix.
 - [A `SUITE` or `TEST` library still runs its constructor twice at one import, so a warning that it logs there reaches the client twice] → As locally, where such a library runs it once at the import and once when a test first uses it. The server reference says so.
 - [An info message that a library logs at its import stays on the server] → As locally, where it reaches only the syslog.
 

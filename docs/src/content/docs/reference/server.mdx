@@ -141,6 +141,17 @@ keyword, as for a local library, also by the type of a default: the string
 keywords that a library calls, for example to set a variable or to run another
 keyword, act on the execution of the session, too.
 
+The server imports a library as a suite does in its settings. The warnings and
+errors of the import, those that the library logs when Python imports its module
+or in its constructor and those of Robot Framework about the library, such as
+for a keyword that it cannot create, go to the client that imports the library
+and appear among the execution errors of its run, as those of a local library
+do. Messages of an import below `WARN` stay on the server. Robot Framework
+creates an instance of a library with the scope `GLOBAL` once for the import,
+and one with the scope `SUITE` or `TEST` twice: once to find its keywords, and
+once for the session, whose keywords then use that instance. A library with a
+listener may be created once more, to find its listener, as in a local import.
+
 ## Objects that stay on the server
 
 An object that cannot travel as a value stays on the server, which sends a

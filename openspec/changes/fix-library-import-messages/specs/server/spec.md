@@ -16,7 +16,7 @@ While the server imports a library for a client, it SHALL send the warnings and 
 
 #### Scenario: A keyword that Robot Framework cannot create
 
-- **WHEN** a library `BrokenKeywordLib` has a keyword whose embedded argument has a pattern that is no valid regular expression, and a client imports it
+- **WHEN** a library `BrokenKeywordLib` has a keyword that gives a type to an argument that it does not have, and a client imports it
 - **THEN** the client gets `robot/log` with the level `ERROR` and a message that starts with `Error in library 'BrokenKeywordLib': Adding keyword`, before the answer to the import
 
 #### Scenario: Messages below WARN

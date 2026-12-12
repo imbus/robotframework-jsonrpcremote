@@ -23,6 +23,8 @@ from robot.errors import ExecutionFailed
 from robot.output import LOGGER
 from robot.running.arguments import ArgInfo, TypeInfo, typeconverters
 from robot.running.librarykeywordrunner import LibraryKeywordRunner
+from robot.running.namespace import IMPORTER
+from robot.running.resourcemodel import Import
 from robot.utils import NOT_SET, DotDict, ErrorDetails, escape, text
 
 from jsonrpcpeer import JsonRpcErrorCode, JsonRpcResponseError
@@ -168,6 +170,38 @@ def _default_of(arg: ArgInfo) -> SimpleType:
     return cast(SimpleType, arg.default_repr)
 
 
+def _copy_without_instance(library: Any, name: str) -> Any:
+    """``library`` under ``name``, as ``TestLibrary.copy`` makes it, but without creating an instance for the copy.
+
+    ``copy`` reads the ``instance`` property, which creates an instance where there is none. This copy takes the
+    instance as it is, possibly none.
+    """
+    copy = type(library)(library.code, library.init.copy(), name, library.real_name, library.source, library._logger)
+    copy.instance = library._instance
+    copy.keywords = [keyword.copy(owner=copy) for keyword in library.keywords]
+    return copy
+
+
+def _robot_import(namespace: Any, name: str, robot_args: list[Any], library_token: str | None) -> Any:
+    """Import a library as a suite does in its settings, under ``library_token`` if given.
+
+    The steps of ``Namespace._import_library``, with Robot Framework's cache of imports, without the instances that an
+    alias and a test scope add: the copy for the token creates none, and the server starts no test scope for the
+    library, since its internal test lasts as long as the session.
+    """
+    import_ = Import(Import.LIBRARY, name, robot_args)
+    library = IMPORTER.import_library(namespace._resolve_name(import_), import_.args, None, namespace.variables)
+    if library_token:
+        library = _copy_without_instance(library, library_token)
+    libraries = namespace._kw_store.libraries
+    if library.name in libraries:
+        return libraries[library.name]
+    LOGGER.library_import(library, import_)
+    libraries[library.name] = library
+    library.scope_manager.start_suite()
+    return library
+
+
 def _robot_import_library(
     library_token: str | None, name: str, args: Sequence[Any], kw_args: Mapping[str, Any]
 ) -> LibraryDefinition:
@@ -180,9 +214,9 @@ def _robot_import_library(
     robot_args = [_as_robot_data(arg) for arg in args]
     robot_args += [f"{_as_robot_data(key)}={_as_robot_data(str(value))}" for key, value in kw_args.items()]
 
-    context.namespace.import_library(_as_robot_data(name), robot_args, _as_robot_data(library_token))
-
-    lib: "running.TestLibrary" = context.namespace._kw_store.get_library(library_token or name)
+    # The definition reads the sources of the keywords, which creates the instance of the session where there is
+    # none: its constructor runs during the import, so that its warnings reach the client with the import.
+    lib: "running.TestLibrary" = _robot_import(context.namespace, _as_robot_data(name), robot_args, library_token)
 
     def to_arg_def(arg_spec: "running.ArgumentSpec") -> list[ArgumentDefinition]:
         result: list[ArgumentDefinition] = []
@@ -550,9 +584,11 @@ class RobotRemoteContext:
         self._active_subscriber: LogMessageSubscriber | None = None
         # Whether the last message of the running command reported a failure. Same thread as above.
         self._failure_logged = False
-        # Whether the running command handles a report of the client's scopes, and the message that `log_message`
-        # forwarded last, which Robot Framework passes to `message` next if it is a warning or an error. Same thread.
-        self._handling_report = False
+        # Whether the warnings and errors that Robot Framework gives to `message` go to the subscriber of the running
+        # command: while it imports a library or handles a report of the client's scopes. And the message that
+        # `log_message` forwarded last, which Robot Framework passes to `message` next if it is a warning or an error.
+        # Same thread.
+        self._forwarding_messages = False
         self._last_forwarded: result.Message | None = None
         # The settings of the Robot Framework execution, once it runs; the client's scopes make variables from them.
         self._robot_settings: RobotSettings | None = None
@@ -592,7 +628,7 @@ class RobotRemoteContext:
         while self._open_client_scopes:
             scopes = self._open_client_scopes.pop()
             try:
-                self._report(scopes.close)
+                self._forwarding(scopes.close)
             except Exception:
                 LOGGER.error(f"Ending the scopes of a client failed: {ErrorDetails().message}")
 
@@ -632,25 +668,27 @@ class RobotRemoteContext:
             subscriber.log_message(message.message, message.level, message.html, message.timestamp)
 
     def _framework_message(self, message: result.Message) -> None:
-        """Forward a warning or an error of Robot Framework itself that arises while a report of the client's scopes is
-        handled, such as the failure of a library's listener, to the client that sent the report."""
+        """Forward a warning or an error that Robot Framework gives to the hook `message` to the client of the command
+        that forwards them: during a library import, the messages of the library and those of Robot Framework about
+        it; during a report of the client's scopes, such as the failure of a library's listener."""
         subscriber = self._active_subscriber
         if (
             subscriber is None
-            or not self._handling_report
+            or not self._forwarding_messages
             or message.level not in ("WARN", "ERROR")
             or message is self._last_forwarded
         ):
             return
         subscriber.log_message(message.message, message.level, message.html, message.timestamp)
 
-    def _report(self, action: Callable[[], None]) -> None:
-        """Run ``action``, which handles a report of the client's scopes, in the runner thread."""
-        self._handling_report = True
+    def _forwarding(self, action: Callable[[], _T]) -> _T:
+        """Run ``action`` in the runner thread, with the warnings and errors of the hook `message` going to the client
+        of the command: Robot Framework gives them there instead of to `log_message` during a library import."""
+        self._forwarding_messages = True
         try:
-            action()
+            return action()
         finally:
-            self._handling_report = False
+            self._forwarding_messages = False
             self._last_forwarded = None
 
     def run(self) -> None:
@@ -709,7 +747,9 @@ class RobotRemoteContext:
         if threading.current_thread() == self._runner_thread:
             raise RuntimeError("import_library cannot be called from the runner thread.")
 
-        future = self._submit(lambda: _robot_import_library(library_token, name, args, kw_args), subscriber)
+        future = self._submit(
+            lambda: self._forwarding(lambda: _robot_import_library(library_token, name, args, kw_args)), subscriber
+        )
 
         return await asyncio.wrap_future(future)
 
@@ -802,7 +842,7 @@ class RobotRemoteContext:
         if threading.current_thread() == self._runner_thread:
             raise RuntimeError("start_scope cannot be called from the runner thread.")
 
-        await asyncio.wrap_future(self._submit(lambda: self._report(lambda: scopes.start(params)), subscriber))
+        await asyncio.wrap_future(self._submit(lambda: self._forwarding(lambda: scopes.start(params)), subscriber))
 
     async def end_scope(
         self, scopes: ClientScopes, params: EndScopeParams, subscriber: LogMessageSubscriber | None = None
@@ -811,7 +851,7 @@ class RobotRemoteContext:
         if threading.current_thread() == self._runner_thread:
             raise RuntimeError("end_scope cannot be called from the runner thread.")
 
-        await asyncio.wrap_future(self._submit(lambda: self._report(lambda: scopes.end(params)), subscriber))
+        await asyncio.wrap_future(self._submit(lambda: self._forwarding(lambda: scopes.end(params)), subscriber))
 
     async def end_client_scopes(
         self, scopes: ClientScopes, close: bool, subscriber: LogMessageSubscriber | None = None
@@ -824,9 +864,9 @@ class RobotRemoteContext:
             if close:
                 if scopes in self._open_client_scopes:
                     self._open_client_scopes.remove(scopes)
-                self._report(scopes.close)
+                self._forwarding(scopes.close)
             else:
-                self._report(scopes.end_all)
+                self._forwarding(scopes.end_all)
 
         await asyncio.wrap_future(self._submit(end, subscriber))
 
