@@ -46,5 +46,5 @@ The unit tests run over the protocol against a real server, in `tests/server/tes
 
 ## Workflow follow-up
 
-- Run the new tests on the Windows test VM before archiving.
+- Run the new tests on the Windows test VM before archiving. Done on 2026-12-12: `tests/server/test_server_end_to_end.py` with 167 passed and 1 skipped, and `atests/library/import_messages.robot` and `atests/library/scopes.robot` with 22 of 22.
 - Archive the change once CI passes on Linux, macOS and Windows.
