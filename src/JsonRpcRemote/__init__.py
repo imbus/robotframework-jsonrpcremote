@@ -221,6 +221,10 @@ def _hint_of(info: TypeInfo) -> Any:
     """The type hint of a parsed type text; raises ``LookupError`` if a part of it does not resolve."""
     if info.is_union:
         return typing.Union[tuple(_hint_of(member) for member in info.nested or ())]
+    if info.name is None:
+        # The parameter list of a callable, such as `[int, str]` in `Callable[[int, str], bool]`: Robot Framework
+        # parses it as a type without a name, and the hint of a callable takes it as a list.
+        return [_hint_of(item) for item in info.nested or ()]
     base = info.type
     if base is None:
         # A name that Robot Framework does not know, such as `mytypes.Point`: a class of the remote library. One
@@ -246,6 +250,9 @@ def _has_unresolved(hint: Any) -> bool:
     """Whether a type hint holds a placeholder for a class that is not installed on the client."""
     if isinstance(hint, type) and issubclass(hint, UnresolvedType):
         return True
+    if isinstance(hint, list):
+        # The parameter list of a callable.
+        return any(_has_unresolved(item) for item in hint)
     return any(_has_unresolved(argument) for argument in typing.get_args(hint))
 
 

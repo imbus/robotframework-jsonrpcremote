@@ -137,6 +137,16 @@ A Protocol Declares No Type
     ${result}=    Protocols.Make Serializable
     Should Be Equal    ${result}    ${{ [3, 4] }}
 
+A Callable With A Parameter List Is A Keyword Argument
+    [Documentation]    The client turns the parameter list of ``Callable[[int], int]`` into a type hint and keeps the
+    ...               keyword; a function travels as a pickle.
+    Start A Typed Server    ${WITH_PICKLES}
+    Import The Typed Library    ${WITH_PICKLES}    Callables
+    ${result}=    Callables.Apply Function    value=${2}
+    Should Be Equal    ${result}    ${2}
+    ${result}=    Callables.Apply Function    ${{ operator.neg }}    ${2}
+    Should Be Equal    ${result}    ${-2}
+
 Libdoc Describes A Declared Enum With Its Members
     Start A Typed Server    ${WITH_PICKLES}
     ${typedocs}=    Typedocs In Json Spec    JsonRpcRemote::tcp://127.0.0.1:${WITH_PICKLES}::TypedValuesLib

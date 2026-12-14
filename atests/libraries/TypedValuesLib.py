@@ -4,7 +4,7 @@ Each ``Same ...`` keyword checks that the value arrived as its declared type and
 """
 
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path, PurePath
@@ -109,6 +109,10 @@ class TypedValuesLib:
         if overrides is None:
             return "None"
         return ", ".join(f"{key}={type(value).__name__}:{value!r}" for key, value in sorted(overrides.items()))
+
+    def apply_function(self, function: Callable[[int], int] | None = None, value: int = 1) -> int:
+        """Returns ``function(value)``, or ``value`` without one; the type of ``function`` has a parameter list."""
+        return _checked(value, int) if function is None else function(_checked(value, int))
 
     def time_zone_of(self, value: datetime) -> str:
         """Returns the key of the ``ZoneInfo`` of the value, or its time zone as a text."""

@@ -191,6 +191,33 @@ def test_a_type_that_does_not_resolve_stays_a_text(server: FakeServer, connect: 
     assert types == {"at": "notinstalled.Point", "points": "list[notinstalled.Point]"}
 
 
+def test_get_keyword_types_gives_callables_with_their_parameter_lists(server: FakeServer, connect: Any) -> None:
+    _define(
+        server,
+        ("check", "collections.abc.Callable[[int, str], bool]"),
+        ("make", "collections.abc.Callable[[], value_types.Point] | None"),
+        ("pick", "collections.abc.Callable[[list[dict[str, int]]], list[dict[str, int]]] | None"),
+        ("any_args", "collections.abc.Callable[..., int]"),
+    )
+
+    types = connect().get_keyword_types("Echo")
+
+    assert types == {
+        "check": collections.abc.Callable[[int, str], bool],
+        "make": collections.abc.Callable[[], Point] | None,
+        "pick": collections.abc.Callable[[list[dict[str, int]]], list[dict[str, int]]] | None,
+        "any_args": collections.abc.Callable[..., int],
+    }
+
+
+def test_a_callable_with_a_parameter_that_does_not_resolve_stays_a_text(server: FakeServer, connect: Any) -> None:
+    _define(server, ("check", "collections.abc.Callable[[notinstalled.Point], bool]"))
+
+    types = connect().get_keyword_types("Echo")
+
+    assert types == {"check": "collections.abc.Callable[[notinstalled.Point], bool]"}
+
+
 def test_an_enum_converted_by_robot_framework_reaches_the_server_as_its_name(
     server: FakeServer, tmp_path: Path
 ) -> None:
