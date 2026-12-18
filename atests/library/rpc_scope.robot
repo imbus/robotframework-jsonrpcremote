@@ -2,12 +2,13 @@
 Documentation     rpc_scope given as a string from Python, as by a library built on the client, ends the
 ...               session with each test, and an unknown rpc_scope fails the import and names the valid
 ...               scopes. A session belongs to the suite or test in which it began, also when suites lie in
-...               another suite or a suite setup calls remote keywords. The client library is imported in the first test, once the server runs. Uses its
-...               own server on port 8279, so the shared server used by the other suites is unaffected.
+...               another suite or a suite setup calls remote keywords. The client library is imported in
+...               the suite setup, once the server runs. Uses its own server on port 8279, so the shared
+...               server used by the other suites is unaffected.
 Library           IsolatedServerControl.py
 Library           NestedRobot.py
 Variables         paths.py
-Suite Setup       Start Jsonrpc Server    SessionValueLib    port=${PORT}    pythonpath=${LIBRARIES}
+Suite Setup       Start The Server And Remember A Value
 Suite Teardown    Stop Jsonrpc Server
 
 
@@ -18,16 +19,12 @@ ${URI}            tcp://127.0.0.1:${PORT}
 
 *** Test Cases ***
 A Value Is Kept Within A Test
-    [Documentation]    Imports the library that passes rpc_scope="TEST" as a string and keeps a value in
-    ...                its session.
-    Import Library    ${LIBRARIES}${/}TestScopedRemote.py    ${URI}
     TestScopedRemote.Remember Value    first test
     ${value}=    TestScopedRemote.Recalled Value
     Should Be Equal    ${value}    first test
 
-The Next Test Runs In A Session Of Its Own
-    [Documentation]    The session of the previous test ended with it, so this test sees a fresh library
-    ...                instance without the value.
+A Test Runs In A Session Of Its Own
+    [Documentation]    The test sees a fresh library instance, without the value of the suite setup.
     ${value}=    TestScopedRemote.Recalled Value
     Should Be Equal    ${value}    ${None}
 
@@ -54,3 +51,12 @@ A GLOBAL Session Lasts From The Outer Suite To The Suites Below
 
 The State Of A Suite Setup Does Not Reach The Tests With rpc_scope=TEST
     Run Nested Suite    ${NESTED}${/}suite_setup.robot    ${OUTPUT_DIR}${/}nested-suite-setup    PORT:${PORT}
+
+
+*** Keywords ***
+Start The Server And Remember A Value
+    [Documentation]    Imports the library that passes rpc_scope="TEST" as a string. The session that keeps the
+    ...                value belongs to the suite.
+    Start Jsonrpc Server    SessionValueLib    port=${PORT}    pythonpath=${LIBRARIES}
+    Import Library    ${LIBRARIES}${/}TestScopedRemote.py    ${URI}
+    TestScopedRemote.Remember Value    suite setup

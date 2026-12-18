@@ -5,7 +5,7 @@ Documentation     Errors that are no failures of a keyword: Robot Framework show
 Library           IsolatedServerControl.py
 Library           NestedRobot.py
 Variables         paths.py
-Suite Setup       Start The Server
+Suite Setup       Start The Server And Use The Library
 Suite Teardown    Stop Jsonrpc Server
 
 
@@ -29,14 +29,9 @@ A Library That Fails To Import Shows What Is Missing And The Module Search Path
     Should Not Contain    ${error}    peer.py
     Should Not Contain    ${error}    _endpoint.py
 
-A Keyword Runs Before The Server Is Updated
-    [Documentation]    With rpc_scope=TEST, the next test starts a session of its own, and Robot Framework
-    ...                has registered the keywords of this one.
-    Import Library    JsonRpcRemote    ${URI}    VersionedLib    rpc_scope=TEST    AS    Versioned
-    ${result}=    Removed Later
-    Should Be Equal    ${result}    Removed Later
-
 A Keyword That The Library No Longer Has Fails With The Message Of The Server
+    [Documentation]    The suite setup imported the library before the update, so Robot Framework knows the
+    ...                keyword; the session of this test is the first one with the updated library.
     [Setup]    Restart The Server    variables=LIB_VERSION:after
     Run Keyword And Expect Error    Keyword 'Removed Later' not found in library 'VersionedLib'.    Removed Later
     ${result}=    Stays
@@ -50,6 +45,14 @@ With The Option The Traceback Of The Server Follows The Error Of An Import
 
 
 *** Keywords ***
+Start The Server And Use The Library
+    [Documentation]    With rpc_scope=TEST, the session of this call belongs to the suite, so a test that calls
+    ...                the library starts one of its own.
+    Start The Server
+    Import Library    JsonRpcRemote    ${URI}    VersionedLib    rpc_scope=TEST    AS    Versioned
+    ${result}=    Removed Later
+    Should Be Equal    ${result}    Removed Later
+
 Start The Server
     [Arguments]    ${variables}=LIB_VERSION:before    ${send_tracebacks}=${False}
     Start Jsonrpc Server    MissingDependencyLib VersionedLib    port=${PORT}

@@ -1,12 +1,12 @@
 *** Settings ***
 Documentation     Stopping the server while a client is connected: it delivers the result of a
 ...               running keyword, closes the client connection and exits with code 0 without
-...               the kill fallback. Uses its own server on port 8276, so the shared server used
-...               by the other suites is unaffected.
+...               the kill fallback. Each test starts a server of its own on port 8276, so the
+...               shared server used by the other suites is unaffected.
 Library           IsolatedServerControl.py
 Variables         paths.py
-Suite Setup       Start Server And Import Library
-Suite Teardown    Stop Jsonrpc Server
+Test Setup        Start Server And Import Library
+Test Teardown     Stop Jsonrpc Server
 # SIGTERM and the graceful stop are POSIX-only; on Windows, terminate() is a hard kill.
 Test Tags         posix
 
@@ -26,7 +26,6 @@ Stopping With A Connected Client Closes The Connection And Exits
 
 Keyword Running At The Stop Delivers Its Result
     [Documentation]    The keyword sends SIGTERM to its own server and returns while it stops.
-    [Setup]    Start Jsonrpc Server    ConnectionLossLib    port=${PORT}    pythonpath=${LIBRARIES}
     ${result}=    Terminate Server    delivered
     Should Be Equal    ${result}    delivered
     Wait For Jsonrpc Server To Exit
