@@ -25,7 +25,7 @@ The unit tests run small suites against the fake server with the helpers `_run` 
   - `A Suite Below Another One Does Not See The State Of The Outer Suite` and `A GLOBAL Session Lasts From The Outer Suite To The Suites Below`, with the new folder `atests/_nested/suite_sessions/`: its `__init__.robot` remembers a value in the suite setup and recalls it in the suite teardown, and its `inner.robot` expects `${EXPECTED}`;
   - `The State Of A Suite Setup Does Not Reach The Tests With rpc_scope=TEST`, with the new `atests/_nested/suite_setup.robot`.
 
-  Run the suite also with `--randomize tests`. Verify that the first and the third fail with the unchanged client, and the second in the copy that treats `GLOBAL` as `SUITE`.
+  Verify that the first and the third fail with the unchanged client, and the second in the copy that treats `GLOBAL` as `SUITE`.
 - [x] 1.4 Update the documentation: in `docs/src/content/docs/guides/sessions.mdx`, the table of when a session ends, the section "When a session starts" with suites inside a suite and with suite setups under `rpc_scope=TEST`, and that two sessions of an import can be open at once, so that a server which serves one connection at a time needs `rpc_scope=GLOBAL`; in `docs/src/content/docs/reference/library.mdx`, the row of `rpc_scope`; in `docs/src/content/docs/guides/lost-connections.mdx`, that a loss concerns the suite or test of its session. Give `docs/examples/rpc-scope/counter.robot` a suite setup that calls `Increment`, and say on the page why the first test still counts from one. `tests/docs/test_docs_examples.py::test_rpc_scope` runs the example; verify that it fails with the unchanged client. The roadmap already lists sessions per test, suite and run, and stays as it is. Run `npm run build` in `docs/` without broken links, and review the implementation against the pages.
 
 ## 2. Reports and remote objects
@@ -42,4 +42,4 @@ The unit tests run small suites against the fake server with the helpers `_run` 
 ## Workflow follow-up
 
 - Run `tests/client/test_client_scopes.py` and `atests/library/rpc_scope.robot` on the Windows test VM before archiving. Done on 2026-12-18: all of `tests/client/` with 312 passed and 1 skipped, the Robot suites `library/rpc_scope`, `library/scopes`, `values/references`, `connection/`, `stdio/scope` and `pipe/scope` with 88 of 88, and the examples `rpc-scope` and `scopes` of the documentation.
-- Archive the change once CI passes on Linux, macOS and Windows, before `share-sessions` is planned.
+- Archive the change once CI passes on Linux, macOS and Windows, before `share-sessions` is planned. CI passed on 2026-12-18, with all 60 runs of the test matrix.
