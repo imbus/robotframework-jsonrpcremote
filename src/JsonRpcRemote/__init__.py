@@ -487,7 +487,9 @@ class _ForeignRemoteObjectError(TypeError):
     def __init__(self, remote: RemoteObject) -> None:
         self.type_name = remote._type
         self.ended = remote._references.ended
-        belongs = "a session that has ended" if self.ended else "another import of JsonRpcRemote"
+        belongs = (
+            "a session that has ended" if self.ended else "a session of another suite, test or import of JsonRpcRemote"
+        )
         super().__init__(f"A remote object of '{self.type_name}' belongs to {belongs}.")
         self.belongs = belongs
 
@@ -1565,11 +1567,25 @@ class _Outage:
 
     # time.monotonic() when the client began to connect again.
     since: float
-    # Why the connection of the last session was lost, until a new session replaces it or its scope ends.
-    loss: str | None = None
     failed_attempts: int = 0
     # Set when the connect retry window passed without a connection; from then on, each call tries once.
     window_spent: bool = False
+
+
+@dataclass
+class _SessionSlot:
+    """What the client holds for one suite or test, or for the run: its session, or why it has none."""
+
+    # The result of the suite or test to which the session belongs; None for the run with rpc_scope=GLOBAL, and
+    # outside a run.
+    owner: _ScopeResult | None
+    session: _Session | None = None
+    # Set once a keyword call has asked for the session; until then, the slot passes on to the next scope that runs.
+    used: bool = False
+    # Why the connection of the last session was lost, until a new session replaces it.
+    loss: str | None = None
+    # The error for every call after the library definition changed.
+    incompatible: str | None = None
 
 
 class JsonRpcRemote:
@@ -1593,11 +1609,10 @@ class JsonRpcRemote:
         **library_kw_args: Any,
     ) -> None:
         # First: __del__ runs even if the options below are rejected.
-        self.__session: _Session | None = None
+        # The slots of the suites and the test that run and have one, outermost first.
+        self._slots: list[_SessionSlot] = []
         self._log_sink = _LogSink()
         self._outage: _Outage | None = None
-        # The error for every call after the library definition changed, until the session's scope ends.
-        self._incompatible: str | None = None
 
         # A list is the command of a pipe: or stdio: URI; from here on, the client works with its string form.
         self._uri = uri if isinstance(uri, str) else _uri_from_list(uri)
@@ -1637,50 +1652,85 @@ class JsonRpcRemote:
             # Back on the test thread: log messages that arrived meanwhile, e.g. from the import, reach Robot.
             self._log_sink.drain()
 
-    def _ensure_session(self) -> _Session:
-        if self._incompatible is not None:
-            raise ConnectionError(self._incompatible)
+    def _owner_of(self, scopes: list[_ScopeResult]) -> _ScopeResult | None:
+        """The suite or test to which a session belongs, by ``rpc_scope``, while the suites and the test ``scopes``
+        run, outermost first."""
+        if self._scope is SessionScope.GLOBAL:
+            return None
+        if self._scope is SessionScope.SUITE:
+            scopes = [scope for scope in scopes if isinstance(scope, result.TestSuite)]
+        return scopes[-1] if scopes else None
 
-        if self.__session is not None and self.__session.lost:
+    def _slot_of(self, scopes: list[_ScopeResult]) -> _SessionSlot | None:
+        """The slot of the innermost of ``scopes``, if it has one. A slot that no keyword call has used passes on to
+        it, so that the session of the import serves the first suite or test."""
+        if not self._slots:
+            return None
+        owner = self._owner_of(scopes)
+        slot = self._slots[-1]
+        if slot.owner is not owner:
+            if slot.used:
+                return None
+            slot.owner = owner
+        return slot
+
+    def _current_slot(self) -> _SessionSlot:
+        """The slot of the suite or test that runs now, a new one if it has none."""
+        context = running.context.EXECUTION_CONTEXTS.current
+        scopes = _suites_and_test(context.test or context.suite) if context is not None else []
+        # One may be left from a call after the end of its suite or test, such as by a listener.
+        self._end_slots(scopes)
+        slot = self._slot_of(scopes)
+        if slot is None:
+            slot = _SessionSlot(self._owner_of(scopes))
+            self._slots.append(slot)
+        return slot
+
+    def _ensure_session(self) -> _Session:
+        slot = self._current_slot()
+        if slot.incompatible is not None:
+            raise ConnectionError(slot.incompatible)
+
+        if slot.session is not None and slot.session.lost:
             if self._retry_timeout <= 0:
                 # Kept until it ends with its rpc_scope, so every call until then fails the same way.
-                raise self.__session.lost_error()
+                raise slot.session.lost_error()
             # Replaced right away; the cause is kept for the warning after the reconnect.
-            lost, self.__session = self.__session, None
-            self._outage = _Outage(time.monotonic(), loss=lost.loss_cause())
+            lost, slot.session = slot.session, None
+            if self._outage is None:
+                self._outage = _Outage(time.monotonic())
+            slot.loss = lost.loss_cause()
             lost.stop()
 
-        if self.__session is None:
+        if slot.session is None:
+            started = time.monotonic()
             session = self._connect_with_retry()
-            outage, self._outage = self._outage, None
-            if outage is not None and outage.loss is not None:
-                self._check_definition(session)
+            # Without an outage after a loss, another suite or test has connected since then.
+            outage, self._outage = self._outage or _Outage(started), None
+            duration = f"{time.monotonic() - outage.since:.1f}s ({_attempts(outage.failed_attempts + 1)})"
+            if slot.loss is not None:
+                self._check_definition(slot, session)
                 state = _state_after_reimport(
                     self._registered_definition, session.started_server, session.server_capabilities
                 )
-                logger.warn(
-                    f"Connection to '{self._uri}' was lost: {outage.loss}. Reconnected after "
-                    f"{time.monotonic() - outage.since:.1f}s ({_attempts(outage.failed_attempts + 1)}); {state}"
-                )
-            elif outage is not None and self._retry_timeout > 0:
-                logger.info(
-                    f"Connected to '{self._uri}' after {time.monotonic() - outage.since:.1f}s "
-                    f"({_attempts(outage.failed_attempts + 1)})."
-                )
-            self.__session = session
+                logger.warn(f"Connection to '{self._uri}' was lost: {slot.loss}. Reconnected after {duration}; {state}")
+                slot.loss = None
+            elif outage.failed_attempts > 0 and self._retry_timeout > 0:
+                logger.info(f"Connected to '{self._uri}' after {duration}.")
+            slot.session = session
 
-        return self.__session
+        return slot.session
 
-    def _check_definition(self, session: _Session) -> None:
+    def _check_definition(self, slot: _SessionSlot, session: _Session) -> None:
         """Stop ``session`` and raise if its library definition is not the one Robot Framework registered."""
         changes = _definition_changes(self._registered_definition, session.library_definition)
         if changes:
             session.stop()
-            self._incompatible = (
+            slot.incompatible = (
                 f"Reconnected to '{self._uri}', but the library definition changed since the library was "
                 f"imported ({changes}); the library cannot be used until its session ends according to rpc_scope."
             )
-            raise ConnectionError(self._incompatible)
+            raise ConnectionError(slot.incompatible)
 
     def _connect_with_retry(self) -> _Session:
         """Connect; with connect retry, try again every interval until the window has passed.
@@ -1747,20 +1797,30 @@ class JsonRpcRemote:
     def _session(self) -> _Session:
         return self._start_session()
 
-    def _stop_session(self) -> None:
-        # The session ends: the next one is no reconnect, and its library definition is not checked.
-        self._incompatible = None
-        if self._outage is not None:
-            self._outage.loss = None
+    def _end_slots(self, scopes: list[_ScopeResult]) -> None:
+        """End the slots that belong to none of the suites and the test ``scopes``, which still run; innermost first."""
+        if self._scope is SessionScope.GLOBAL:
+            return
+        # Outside a run, a slot has no owner.
+        owners: list[_ScopeResult | None] = [*scopes] or [None]
+        while self._slots and not any(self._slots[-1].owner is owner for owner in owners):
+            self._stop_slot()
 
+    def _stop_slot(self) -> None:
+        """End the innermost slot with its session. The next session is no reconnect, and its library definition is not
+        checked: the loss goes with the slot."""
+        slot = self._slots.pop()
         try:
-            if self.__session is not None:
-                self.__session.stop()
-
-                self.__session = None
+            if slot.session is not None:
+                slot.session.stop()
         finally:
             # Log messages from the end of the session, e.g. while the server finalized the library.
             self._log_sink.drain()
+
+    def _stop_session(self) -> None:
+        """End every slot with its session, innermost first."""
+        while self._slots:
+            self._stop_slot()
 
     def _running_scopes(self, around: Any) -> list[_ScopeResult]:
         """The client's scopes that run: the suites and the test around the result ``around``, and the user keywords
@@ -1791,14 +1851,16 @@ class JsonRpcRemote:
         known[same:] = running_scopes[same:]
         return reports
 
-    def _report_scopes(self, around: Any) -> None:
-        """Report what changed in the client's scopes to the session that follows them, and wait for the answers;
-        ``around`` is the result of the innermost suite or test that runs, or ``None``.
+    def _report_scopes(self, around: Any, ended: Any = None) -> None:
+        """Report what changed in the client's scopes to the session of the suite or test that runs, if it has one that
+        follows them, and wait for the answers; ``around`` is the result of the innermost suite or test that runs, or
+        ``None``. After the end of the suite or test ``ended``, its session gets the report.
 
         Called by the listener on the test thread; starts no session. The messages that the server sends meanwhile,
         such as the failure of a listener on the server, are written after the answers, on the test thread.
         """
-        session = self.__session
+        slot = self._slot_of(_suites_and_test(around if ended is None else ended))
+        session = slot.session if slot is not None else None
         if session is None or not session.follows_scopes or session.lost:
             return
         reports = self._scope_reports(session, self._running_scopes(around))
@@ -1837,17 +1899,16 @@ class JsonRpcRemote:
             return
         self._report_scopes(scope.parent)
 
-    # Also without a stored session: a lost connection or a changed library definition ends with the scope. The end
-    # is reported first, so that the session hears the real end and not the end of the session.
     def _end_test(self, data: running.TestCase, scope: result.TestCase) -> None:
-        self._report_scopes(scope.parent)
-        if self._scope == SessionScope.TEST:
-            self._stop_session()
+        self._end_scope(scope)
 
     def _end_suite(self, data: running.TestSuite, scope: result.TestSuite) -> None:
-        self._report_scopes(scope.parent)
-        if self._scope == SessionScope.SUITE:
-            self._stop_session()
+        self._end_scope(scope)
+
+    def _end_scope(self, scope: "result.TestSuite | result.TestCase") -> None:
+        # The end is reported first, so that the session hears the real end and not the end of the session.
+        self._report_scopes(scope.parent, ended=scope)
+        self._end_slots(_suites_and_test(scope.parent))
 
     def _close(self) -> None:
         # The end of the run for this library: the suites around it whose ends the listener does not get end, too.
@@ -1944,6 +2005,8 @@ class JsonRpcRemote:
         return self._scope_reports(session, self._running_scopes(context.test or context.suite))
 
     async def run_keyword(self, name: str, args: Sequence[Any], named: Mapping[str, Any]) -> Any:
+        # First, so that a session that is lost already stays with the suite or test of this call.
+        self._current_slot().used = True
         # Read once: the call stays with this session, and the `finally` cannot start a new one.
         session = self._session
         # A keyword that the definition of this session lacks is sent without declared types: the server says

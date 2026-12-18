@@ -11,13 +11,13 @@ import workspaceSuite from '../../../../examples/scopes/workspace.robot?raw';
 
 A session is a connection to the server together with the remote library that
 the server imported for it. The `rpc_scope` argument of `JsonRpcRemote` sets
-when a session ends:
+what a session belongs to, and with that, when it ends:
 
-| `rpc_scope`       | The session ends      |
-| ----------------- | --------------------- |
-| `SUITE` (default) | when a suite ends     |
-| `TEST`            | when a test ends      |
-| `GLOBAL`          | when the run ends     |
+| `rpc_scope`       | A session belongs to                                     | It ends                 |
+| ----------------- | -------------------------------------------------------- | ----------------------- |
+| `SUITE` (default) | a suite, with its setup, its tests and its teardown      | with that suite         |
+| `TEST`            | a test, or to the setup and teardown of a suite together | with that test or suite |
+| `GLOBAL`          | the run                                                  | with the run            |
 
 Robot Framework converts the value as it converts arguments, so `test` works as
 well as `TEST`. Any other value fails the library import with an error that
@@ -26,10 +26,31 @@ names the valid scopes.
 ## When a session starts
 
 The first session starts when Robot Framework imports `JsonRpcRemote`: the
-client needs it to learn the keywords of the remote library. After a session
-ended, the next keyword call starts a new one. A new session connects again,
-with a new server process for a `pipe:` or `stdio:` URI with a command, and the
-server imports the remote library again, with the same arguments.
+client needs it to learn the keywords of the remote library. After that, the
+first keyword call in a suite or test that has no session starts a new one. A
+new session connects again, with a new server process for a `pipe:` or `stdio:`
+URI with a command, and the server imports the remote library again, with the
+same arguments.
+
+As long as no keyword has used the session of the import, it passes on to the
+suite or test that starts next: in a suite without a suite setup, the first test
+with `rpc_scope=TEST` runs in it.
+
+## Suites inside a suite, and suite setups
+
+As with a local library, every suite stands for itself. When an `__init__.robot`
+and the suites below it import `JsonRpcRemote` with the same arguments, each
+suite has a session of its own: the suites below start without the state that
+the suite setup of the `__init__.robot` left in the library, and its suite
+teardown still finds that state. With `rpc_scope=TEST`, the same holds for a
+suite and its tests: the setup and the teardown of the suite share a session,
+and no test sees its state. State for all of them needs `rpc_scope=GLOBAL`.
+
+The session of the outer suite stays open while the suites below run, and that
+of a suite setup while the tests run. One import then has two connections to the
+server at the same time, or more with suites in several levels, and with a
+`pipe:` or `stdio:` URI with a command as many server processes. A server that
+serves only one connection at a time needs `rpc_scope=GLOBAL` there.
 
 ## What a new session keeps
 
@@ -60,7 +81,8 @@ any case.
 ## Scopes on the server
 
 The client reports the start and the end of each suite, test and user keyword
-of the run to the server, and waits for each answer. The server follows them
+of the run to the server, in the session of the suite or test that runs, and
+waits for each answer. The server follows them
 with the variable scopes of Robot Framework and with the listeners of the
 remote libraries, so that a remote library sees the same scopes as a local one.
 A user keyword is one of a resource file or of the suite file itself; library
@@ -153,12 +175,13 @@ The library counts the calls of `Increment` in its instance:
 <Code code={library} lang="python" title="Counter.py" />
 
 With `rpc_scope=TEST`, each test gets a session and an instance of its own, so
-the second test counts from one again:
+the second test counts from one again. So does the first one, although the suite
+setup has counted before: it ran in the session of the suite.
 
 <Code code={suite} lang="text" title="counter.robot" />
 
-With the default `rpc_scope=SUITE`, both tests would share one instance, and
-the second test would count 3.
+With the default `rpc_scope=SUITE`, the suite setup and both tests would share
+one instance, and the first test would start at 2.
 
 Start the server with `robot-jsonrpcremote-server --pythonpath . Counter` and
 run the suite, as in [Getting started](/robotframework-jsonrpcremote/getting-started/).
@@ -170,4 +193,5 @@ in the repository.
 
 A session whose connection was lost stays until it ends according to
 `rpc_scope`, and calls in it fail until then, unless connect retry replaces it.
+The sessions of other suites and tests are not concerned.
 See [Lost connections and connect retry](/robotframework-jsonrpcremote/guides/lost-connections/).

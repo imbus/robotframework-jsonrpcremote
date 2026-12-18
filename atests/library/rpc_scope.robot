@@ -1,7 +1,8 @@
 *** Settings ***
 Documentation     rpc_scope given as a string from Python, as by a library built on the client, ends the
 ...               session with each test, and an unknown rpc_scope fails the import and names the valid
-...               scopes. The client library is imported in the first test, once the server runs. Uses its
+...               scopes. A session belongs to the suite or test in which it began, also when suites lie in
+...               another suite or a suite setup calls remote keywords. The client library is imported in the first test, once the server runs. Uses its
 ...               own server on port 8279, so the shared server used by the other suites is unaffected.
 Library           IsolatedServerControl.py
 Library           NestedRobot.py
@@ -42,3 +43,14 @@ A GLOBAL Session Keeps Its State Across Suites
 A SUITE Session Ends With Its Suite
     Run Nested Suite    ${NESTED}${/}scopes    ${OUTPUT_DIR}${/}nested-scope-suite
     ...    PORT:${PORT}    SCOPE:SUITE    EXPECTED:None
+
+A Suite Below Another One Does Not See The State Of The Outer Suite
+    Run Nested Suite    ${NESTED}${/}suite_sessions    ${OUTPUT_DIR}${/}nested-suite-sessions-suite
+    ...    PORT:${PORT}    SCOPE:SUITE    EXPECTED:None
+
+A GLOBAL Session Lasts From The Outer Suite To The Suites Below
+    Run Nested Suite    ${NESTED}${/}suite_sessions    ${OUTPUT_DIR}${/}nested-suite-sessions-global
+    ...    PORT:${PORT}    SCOPE:GLOBAL    EXPECTED:outer
+
+The State Of A Suite Setup Does Not Reach The Tests With rpc_scope=TEST
+    Run Nested Suite    ${NESTED}${/}suite_setup.robot    ${OUTPUT_DIR}${/}nested-suite-setup    PORT:${PORT}

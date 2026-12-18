@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from fake_server import NEVER_ANSWER, RESET_CONNECTION, FakeServer, has_cycle, wait_until
+from robot import result
 from robot.errors import RemoteError
 
 from jsonrpcpeer import JsonRpcErrorCode, JsonRpcResponseError
@@ -67,8 +68,13 @@ def _call(remote: JsonRpcRemote, *args: Any) -> Any:
 
 
 def _session(remote: JsonRpcRemote) -> Any:
-    """The client's current session (``None`` if it has none), a name-mangled private attribute."""
-    return getattr(remote, "_JsonRpcRemote__session")
+    """The session of the innermost suite or test that has one (``None`` if there is none)."""
+    return remote._slots[-1].session if remote._slots else None
+
+
+def _end_a_suite(remote: JsonRpcRemote) -> None:
+    """End a suite inside another one, and with it the session of ``rpc_scope=SUITE``."""
+    remote._end_suite(MagicMock(), result.TestSuite(name="Outer").suites.create(name="Inner"))
 
 
 def _record_attempts(monkeypatch: pytest.MonkeyPatch) -> list[float]:
@@ -550,7 +556,7 @@ def test_session_after_the_scope_of_a_lost_session_ended_is_no_reconnect(
         _call(remote, "down")
     caplog.set_level(logging.INFO, logger="RobotFramework")
 
-    remote._end_suite(MagicMock(), MagicMock())  # the session's rpc_scope (SUITE) ends
+    _end_a_suite(remote)
     server.keywords.append("Other")  # not checked: Robot Framework imports the library again for a new scope
     server.start()
 
@@ -584,7 +590,7 @@ def test_changed_library_definition_after_a_reconnect_fails_until_the_session_en
         _call(remote, "second")
     assert len(server.connections) == connections
 
-    remote._end_suite(MagicMock(), MagicMock())  # the session's rpc_scope (SUITE) ends
+    _end_a_suite(remote)
     assert _call(remote, "next suite") == "echo: next suite"
     assert len(server.connections) == connections + 1
 

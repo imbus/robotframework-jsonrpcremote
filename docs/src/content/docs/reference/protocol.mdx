@@ -496,10 +496,13 @@ code `-32601`.
 - **`StartScopeResult`**, **`EndScopeResult`**: empty.
 
 The client sends both only to a server that stated `client_scopes`, and only
-while `rpc_client_scopes` is on. It waits for each answer before the run goes
-on, so the server has acted on the end of a test before the next test starts.
-Before each report and keyword call, it reports what the session has not
-learned yet: a new session gets the starts of the suites and the test that run,
+while `rpc_client_scopes` is on. A client may hold several sessions at the same
+time, such as one of an outer suite and one of the suite that runs below it; a
+report goes to the session of the suite or test that runs, and the session of
+the outer suite hears nothing of the suites below. The client waits for each
+answer before the run goes on, so the server has acted on the end of a test
+before the next test starts. Before each report and keyword call, it reports
+what the session has not learned yet: a new session gets the starts of the suites and the test that run,
 outermost first, and of the user keywords that the client saw start since the
 import. A suite in which the library is not imported, such as the folder around
 a suite file, starts before the first scope inside it and ends before the next

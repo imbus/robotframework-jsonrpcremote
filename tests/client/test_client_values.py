@@ -376,7 +376,7 @@ def _persistent_ids(data: dict[str, str]) -> list[Any]:
 
 
 def _session_of(remote: JsonRpcRemote) -> Any:
-    return getattr(remote, "_JsonRpcRemote__session")
+    return remote._slots[-1].session if remote._slots else None
 
 
 def _releases(server: FakeServer) -> list[Any]:
@@ -505,8 +505,8 @@ def test_a_remote_object_of_another_import_fails_before_it_is_sent(server: FakeS
         _call(second, cart)
 
     assert str(error.value) == (
-        "Argument 'message' holds a remote object of 'value_types.Cart' that belongs to another import of "
-        "JsonRpcRemote."
+        "Argument 'message' holds a remote object of 'value_types.Cart' that belongs to a session of another "
+        "suite, test or import of JsonRpcRemote."
     )
     assert len(_params_of(server, RUN_KEYWORD_REQUEST)) == 1
 

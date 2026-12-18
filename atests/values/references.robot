@@ -308,12 +308,16 @@ A Result That A Timeout Gives Up Releases Its Objects
     Should Match    ${results}[Give Up A Method Call]    FAIL: *Test timeout 300 milliseconds exceeded.
     Should Start With    ${results}[The Late Result Releases Its Object]    PASS
 
+A Remote Object Of The Suite Setup Fails In A Test With rpc_scope=TEST
+    Run Nested Suite    ${NESTED}${/}references${/}suite_setup_object.robot
+    ...    ${OUTPUT_DIR}${/}nested-references-suite-setup-object    PORT:${PORT}
+
 A Remote Object Of Another Import Fails
     Import Library    JsonRpcRemote    tcp://127.0.0.1:${PORT}    ReferencesLib    rpc_scope=TEST
     ...    AS    OtherReferences
     ${cart}=    References.Open Cart
     Run Keyword And Expect Error
-    ...    TypeError: Argument 'cart' holds a remote object of 'references_types.Cart' that belongs to another import of JsonRpcRemote.
+    ...    TypeError: Argument 'cart' holds a remote object of 'references_types.Cart' that belongs to a session of another suite, test or import of JsonRpcRemote.
     ...    OtherReferences.Count Items    ${cart}
 
 

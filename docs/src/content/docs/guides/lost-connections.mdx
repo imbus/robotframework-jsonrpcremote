@@ -36,7 +36,9 @@ Without connect retry, the client does not reconnect on its own. The lost
 session is kept until it ends according to `rpc_scope`, and the first keyword
 call after that starts a new session, which connects again and imports the
 remote library anew. With `rpc_scope=TEST`, only the rest of the current test
-fails; with `GLOBAL`, every later call of the run fails. Ending a session on
+fails; with `GLOBAL`, every later call of the run fails. A session that an outer
+suite or a suite setup lost fails none of the calls of the suites below or of
+the tests, which have sessions of their own. Ending a session on
 the client side, at the end of its `rpc_scope`, is never reported as a lost
 connection. See [Sessions and rpc_scope](/robotframework-jsonrpcremote/guides/sessions/).
 

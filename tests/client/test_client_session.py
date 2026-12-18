@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from fake_server import NEVER_ANSWER, RESET_CONNECTION, FakeServer, has_cycle, wait_until
+from robot import result
 from robot.errors import RemoteError
 
 from jsonrpcpeer import JsonRpcConnectionClosedError, JsonRpcPeer
@@ -63,8 +64,8 @@ def _call(remote: JsonRpcRemote, *args: Any) -> Any:
 
 
 def _session(remote: JsonRpcRemote) -> Any:
-    """The client's current session (``None`` if it has none), a name-mangled private attribute."""
-    return getattr(remote, "_JsonRpcRemote__session")
+    """The session of the innermost suite or test that has one (``None`` if there is none)."""
+    return remote._slots[-1].session if remote._slots else None
 
 
 def test_fake_server_serves_a_keyword(remote: JsonRpcRemote) -> None:
@@ -79,7 +80,7 @@ def test_rpc_scope_given_as_a_name_ends_the_session_with_the_test(server: FakeSe
     try:
         session = _session(remote)
 
-        remote._end_test(MagicMock(), MagicMock())
+        remote._end_test(MagicMock(), result.TestSuite(name="Suite").tests.create(name="Test"))
 
         assert _session(remote) is None
         assert session.ended.wait(5)

@@ -1,6 +1,7 @@
 *** Settings ***
 Library    JsonRpcRemote    uri=tcp://127.0.0.1:8271    library_name=Counter
 ...        rpc_scope=TEST
+Suite Setup    Increment
 
 
 *** Test Cases ***

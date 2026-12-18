@@ -170,6 +170,8 @@ class FakeServer:
         self.requests: list[str] = []
         # The params of each entry in ``requests``.
         self.params: list[Any] = []
+        # The number of the connection of each entry in ``requests``, from 1 in the order of the connections.
+        self.connection_numbers: list[int] = []
         # When each request of ``requests`` arrived, by time.monotonic(); the notifications have none.
         self.arrivals: list[float] = []
         self._scripts: defaultdict[str, deque[Any]] = defaultdict(deque)
@@ -265,13 +267,14 @@ class FakeServer:
         self._clients.add(task)
         connection = FakeConnection()
         self.connections.append(connection)
+        number = len(self.connections)
 
         peer = JsonRpcPeer(reader, writer)
         for method in _REQUESTS:
-            peer.register_request_handler(method, self._handler(method, peer))
+            peer.register_request_handler(method, self._handler(method, peer, number))
         peer.register_notification_handler(INITIALIZED_NOTIFICATION, self._ignore)
-        peer.register_notification_handler(SET_LOG_LEVEL_NOTIFICATION, self._record_log_level)
-        peer.register_notification_handler(RELEASE_REFERENCES_NOTIFICATION, self._record_release)
+        for notification in (SET_LOG_LEVEL_NOTIFICATION, RELEASE_REFERENCES_NOTIFICATION):
+            peer.register_notification_handler(notification, self._recorder(notification, number))
         peer.register_notification_handler(EXIT_NOTIFICATION, self._exit_handler(peer))
         self._peers.add(peer)
         try:
@@ -285,10 +288,14 @@ class FakeServer:
             connection.closed.set()
             self._clients.discard(task)
 
-    def _handler(self, method: str, peer: JsonRpcPeer) -> Callable[[Any], Coroutine[Any, Any, Any]]:
+    def _record(self, method: str, params: Any, number: int) -> None:
+        self.requests.append(method)
+        self.params.append(params)
+        self.connection_numbers.append(number)
+
+    def _handler(self, method: str, peer: JsonRpcPeer, number: int) -> Callable[[Any], Coroutine[Any, Any, Any]]:
         async def handle(params: Any) -> Any:
-            self.requests.append(method)
-            self.params.append(params)
+            self._record(method, params, number)
             self.arrivals.append(time.monotonic())
             scripted = self._scripts[method]
             answer = scripted.popleft() if scripted else _DEFAULT
@@ -352,13 +359,11 @@ class FakeServer:
     async def _ignore(self, params: Any) -> None:
         pass
 
-    async def _record_log_level(self, params: Any) -> None:
-        self.requests.append(SET_LOG_LEVEL_NOTIFICATION)
-        self.params.append(params)
+    def _recorder(self, method: str, number: int) -> Callable[[Any], Coroutine[Any, Any, None]]:
+        async def record(params: Any) -> None:
+            self._record(method, params, number)
 
-    async def _record_release(self, params: Any) -> None:
-        self.requests.append(RELEASE_REFERENCES_NOTIFICATION)
-        self.params.append(params)
+        return record
 
     def _exit_handler(self, peer: JsonRpcPeer) -> Callable[[Any], Coroutine[Any, Any, None]]:
         async def exit_connection(params: Any) -> None:

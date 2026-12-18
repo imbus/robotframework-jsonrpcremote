@@ -21,7 +21,7 @@ Library    JsonRpcRemote    uri    library_name    *library_args
 | `library_name`               | none                   | The remote library to import. Without it, the server imports the first library of its command line. |
 | `*library_args`              | none                   | Positional arguments of the remote library. |
 | `rpc_timeout`                | `10.0`                 | How long to wait for the connection and the start of a session, and for the end of a session, in seconds or as a time string such as `15s`. Keyword calls are not limited. |
-| `rpc_scope`                  | `SUITE`                | When a session ends: `TEST`, `SUITE` or `GLOBAL`; see [Sessions and rpc_scope](/robotframework-jsonrpcremote/guides/sessions/). |
+| `rpc_scope`                  | `SUITE`                | What a session belongs to, and ends with: each test (`TEST`), each suite (`SUITE`) or the run (`GLOBAL`); see [Sessions and rpc_scope](/robotframework-jsonrpcremote/guides/sessions/). |
 | `rpc_connect_retry_timeout`  | `0`                    | How long to keep trying to connect while the server is not reachable, in seconds or as a time string such as `1 minute`. `0` turns connect retry off; see [Lost connections and connect retry](/robotframework-jsonrpcremote/guides/lost-connections/). |
 | `rpc_connect_retry_interval` | `1.0`                  | How long to wait between two attempts to connect, in seconds or as a time string. It must be greater than 0 when connect retry is on. |
 | `rpc_pickles`                | `True`                 | Whether the client reads and sends pickles, which carry Python objects that JSON cannot hold between Python peers. With `False`, it states no pickle protocol: an argument that needs a pickle fails the call, and a returned object without a form stays on the server as a [remote object](#remote-objects); see [Values](/robotframework-jsonrpcremote/reference/protocol/#values). |
@@ -92,8 +92,9 @@ and also inside lists, dicts and other values.
 - A remote object travels only back to its own session. Passed to a keyword of
   another session, it fails the call before anything is sent, with a message
   that says whether it belongs to a session that has ended, as with
-  `rpc_scope=TEST` in the next test or after a reconnect, or to another import
-  of `JsonRpcRemote`.
+  `rpc_scope=TEST` in the next test or after a reconnect, or to a session of
+  another suite, test or import of `JsonRpcRemote`, as with `rpc_scope=TEST` an
+  object of the suite setup in a test.
 
 A remote object is used as the object itself, with the attributes and methods
 of the object on the server:

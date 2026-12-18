@@ -222,8 +222,9 @@ robot cart.robot
 - Two remote objects for the same object are equal, and a copy of a remote
   object is the remote object itself.
 - A remote object travels only back to its own session: it fails the call before
-  anything is sent in a session that started later, as with `rpc_scope=TEST`
-  in the next test, and in another import of `JsonRpcRemote`.
+  anything is sent in another session, as with `rpc_scope=TEST` in the next test
+  or, for an object of the suite setup, in a test, and in another import of
+  `JsonRpcRemote`.
 
 ### Attributes, methods and operations
 

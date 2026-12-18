@@ -18,9 +18,13 @@ from robot.result import Result
 from robot_jsonrpcremote_protocol import (
     END_SCOPE_REQUEST,
     FINALIZE_LIBRARY_REQUEST,
+    IMPORT_LIBRARY_REQUEST,
     INITIALIZE_REQUEST,
     RUN_KEYWORD_REQUEST,
     START_SCOPE_REQUEST,
+    ImportLibraryResult,
+    KeywordDefinition,
+    LibraryDefinition,
     LogLevel,
 )
 
@@ -317,3 +321,198 @@ def test_a_new_session_after_a_reconnect_learns_the_running_scopes(tmp_path: Pat
         method for method in server.requests[second_session:] if method in (START_SCOPE_REQUEST, RUN_KEYWORD_REQUEST)
     ]
     assert starts_then_call[:4] == [START_SCOPE_REQUEST] * 3 + [RUN_KEYWORD_REQUEST]
+
+
+# --- the sessions of suites and tests ---------------------------------------------------------------------------
+
+_TWO_TESTS = "First\n    Echo    first\nSecond\n    Echo    second\n"
+_LOST = "Run Keyword And Expect Error    *was lost*    Echo    "
+
+
+def _outer_suite(
+    library_args: str = "", setup: str = "Echo    setup", teardown: str = "Echo    teardown"
+) -> dict[str, str]:
+    """An ``__init__.robot`` and the suites ``A`` and ``B`` below it, all with the same import of the library."""
+    settings = f"*** Settings ***\nLibrary    JsonRpcRemote    ${{URI}}    FakeLib{library_args}\n"
+    if setup:
+        settings += f"Suite Setup    {setup}\n"
+    if teardown:
+        settings += f"Suite Teardown    {teardown}\n"
+    return {
+        "__init__.robot": settings,
+        "a.robot": _suite("First\n    Echo    first\n", library_args),
+        "b.robot": _suite("Second\n    Echo    second\n", library_args),
+    }
+
+
+def _calls(server: FakeServer) -> list[tuple[str, int]]:
+    """The argument of each keyword call, with the number of its connection."""
+    entries = zip(server.requests, server.params, server.connection_numbers)
+    return [(params["args"][0], number) for method, params, number in entries if method == RUN_KEYWORD_REQUEST]
+
+
+def _reports_of_connection(server: FakeServer, connection: int) -> list[str]:
+    names = {params["id"]: params["name"] for params in _starts(server)}
+    words = {START_SCOPE_REQUEST: "start", END_SCOPE_REQUEST: "end"}
+    entries = zip(server.requests, server.params, server.connection_numbers)
+    return [
+        f"{words[method]} {names[params['id']]}"
+        for method, params, number in entries
+        if number == connection and method in words
+    ]
+
+
+def _failures(outcome: Result) -> list[str]:
+    return [f"{test.name}: {test.message}" for test in outcome.suite.all_tests if not test.passed]
+
+
+def test_an_outer_suite_keeps_its_session_and_the_suites_below_get_their_own(
+    tmp_path: Path, server: FakeServer
+) -> None:
+    outcome = _run(tmp_path / "root", server, _outer_suite("    rpc_scope=SUITE"), ".")
+
+    assert _failures(outcome) == []
+    assert _calls(server) == [("setup", 1), ("first", 2), ("second", 3), ("teardown", 1)]
+
+
+def test_the_session_of_an_inner_suite_ends_before_the_next_suite_starts(tmp_path: Path, server: FakeServer) -> None:
+    _run(tmp_path / "root", server, _outer_suite("    rpc_scope=SUITE"), ".")
+
+    start, end = INITIALIZE_REQUEST, FINALIZE_LIBRARY_REQUEST
+    entries = zip(server.requests, server.connection_numbers)
+    assert [(method, number) for method, number in entries if method in (start, end)] == [
+        (start, 1),
+        (start, 2),
+        (end, 2),
+        (start, 3),
+        (end, 3),
+        (end, 1),
+    ]
+
+
+def test_the_suite_setup_and_teardown_share_a_session_with_rpc_scope_test(tmp_path: Path, server: FakeServer) -> None:
+    settings = "Suite Setup    Echo    setup\nSuite Teardown    Echo    teardown"
+    files = {"suite.robot": _suite(_TWO_TESTS, "    rpc_scope=TEST", settings=settings)}
+
+    outcome = _run(tmp_path, server, files)
+
+    assert _failures(outcome) == []
+    assert _calls(server) == [("setup", 1), ("first", 2), ("second", 3), ("teardown", 1)]
+
+
+def test_a_global_session_serves_the_outer_suite_and_those_below(tmp_path: Path, server: FakeServer) -> None:
+    outcome = _run(tmp_path / "root", server, _outer_suite("    rpc_scope=GLOBAL"), ".")
+
+    assert _failures(outcome) == []
+    assert _calls(server) == [("setup", 1), ("first", 1), ("second", 1), ("teardown", 1)]
+
+
+def test_the_first_test_runs_in_the_session_of_the_import(tmp_path: Path, server: FakeServer) -> None:
+    outcome = _run(tmp_path, server, {"suite.robot": _suite(_TWO_TESTS, "    rpc_scope=TEST")})
+
+    assert _failures(outcome) == []
+    assert _calls(server) == [("first", 1), ("second", 2)]
+    assert len(server.connections) == 2
+
+
+def test_the_first_suite_runs_in_the_session_of_an_import_that_no_keyword_used(
+    tmp_path: Path, server: FakeServer
+) -> None:
+    outcome = _run(tmp_path / "root", server, _outer_suite("    rpc_scope=SUITE", setup="", teardown=""), ".")
+
+    assert _failures(outcome) == []
+    assert _calls(server) == [("first", 1), ("second", 2)]
+    assert len(server.connections) == 2
+
+
+def test_the_session_of_an_outer_suite_hears_nothing_of_the_suites_below(tmp_path: Path, server: FakeServer) -> None:
+    _run(tmp_path / "root", server, _outer_suite("    rpc_scope=SUITE"), ".")
+
+    assert _reports_of_connection(server, 1) == ["start Root", "end Root"]
+    assert _reports_of_connection(server, 2) == ["start Root", "start A", "start First", "end First", "end A"]
+
+
+def test_a_session_started_after_the_end_of_a_test_does_not_reach_the_next_test(
+    tmp_path: Path, server: FakeServer
+) -> None:
+    listener = (
+        "from robot.libraries.BuiltIn import BuiltIn\n"
+        "class Late:\n"
+        "    ROBOT_LIBRARY_SCOPE = 'GLOBAL'\n"
+        "    ROBOT_LISTENER_API_VERSION = 3\n"
+        "    def __init__(self):\n"
+        "        self.ROBOT_LIBRARY_LISTENER = self\n"
+        "    def end_test(self, data, result):\n"
+        "        if result.name == 'First':\n"
+        "            BuiltIn().run_keyword('Echo', 'late')\n"
+    )
+    # Imported after JsonRpcRemote, so its listener hears the end of the test after the client did.
+    suite = _suite(_TWO_TESTS, "    rpc_scope=TEST", settings="Library    ${CURDIR}/Late.py")
+
+    outcome = _run(tmp_path, server, {"Late.py": listener, "suite.robot": suite})
+
+    assert _failures(outcome) == []
+    assert _calls(server) == [("first", 1), ("late", 2), ("second", 3)]
+    entries = list(zip(server.requests, server.connection_numbers))
+    assert entries.index((FINALIZE_LIBRARY_REQUEST, 2)) < entries.index((RUN_KEYWORD_REQUEST, 3))
+
+
+def test_a_loss_in_an_outer_suite_does_not_reach_the_suites_below(tmp_path: Path, server: FakeServer) -> None:
+    server.script(RUN_KEYWORD_REQUEST, RESET_CONNECTION)
+    files = _outer_suite("    rpc_scope=SUITE", setup=f"{_LOST}setup", teardown=f"{_LOST}teardown")
+
+    outcome = _run(tmp_path / "root", server, files, ".")
+
+    assert _failures(outcome) == []
+    assert _calls(server) == [("setup", 1), ("first", 2), ("second", 3)]
+
+
+def test_a_loss_before_the_first_call_of_an_outer_suite_does_not_reach_the_suites_below(
+    tmp_path: Path, server: FakeServer
+) -> None:
+    server.script(START_SCOPE_REQUEST, RESET_CONNECTION)
+    files = _outer_suite("    rpc_scope=SUITE", setup=f"{_LOST}setup", teardown="")
+
+    outcome = _run(tmp_path / "root", server, files, ".")
+
+    assert _failures(outcome) == []
+    assert _calls(server) == [("first", 2), ("second", 3)]
+
+
+def test_the_warning_of_a_reconnect_appears_in_the_suite_that_lost_its_session(
+    tmp_path: Path, server: FakeServer
+) -> None:
+    server.script(RUN_KEYWORD_REQUEST, RESET_CONNECTION)
+    # The import connects; the attempt of the suite setup outlasts the window, so it is the only one.
+    server.script(INITIALIZE_REQUEST, Delayed(0), Delayed(0.3, RESET_CONNECTION))
+    again = "Run Keyword And Expect Error    *Could not connect*    Echo    again"
+    files = _outer_suite(
+        "    rpc_scope=SUITE    rpc_connect_retry_timeout=50ms", setup=f"Run Keywords    {_LOST}setup    AND    {again}"
+    )
+
+    outcome = _run(tmp_path / "root", server, files, ".")
+
+    assert _failures(outcome) == []
+    assert _calls(server) == [("setup", 1), ("first", 3), ("second", 4), ("teardown", 5)]
+    [warning] = [str(message.message) for message in outcome.errors.messages]
+    assert "was lost" in warning
+    assert warning in [str(message.message) for message in outcome.suite.teardown.messages]
+
+
+def test_a_changed_library_definition_in_an_outer_suite_does_not_reach_the_suites_below(
+    tmp_path: Path, server: FakeServer
+) -> None:
+    server.script(RUN_KEYWORD_REQUEST, RESET_CONNECTION)
+    other = LibraryDefinition(name="FakeLib", keywords=[KeywordDefinition(name="Other", args=[])])
+    server.script(IMPORT_LIBRARY_REQUEST, Delayed(0), ImportLibraryResult(token="other", definition=other))
+    changed = "Run Keyword And Expect Error    *library definition changed*    Echo    "
+    files = _outer_suite(
+        "    rpc_scope=SUITE    rpc_connect_retry_timeout=5s",
+        setup=f"Run Keywords    {_LOST}setup    AND    {changed}again",
+        teardown=f"{changed}teardown",
+    )
+
+    outcome = _run(tmp_path / "root", server, files, ".")
+
+    assert _failures(outcome) == []
+    assert _calls(server) == [("setup", 1), ("first", 3), ("second", 4)]
