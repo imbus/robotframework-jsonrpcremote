@@ -79,7 +79,6 @@ A name separates an import from the others and can also join several imports to 
 - [A library that crashes takes the others of its session along] → As local libraries do. `rpc_session` keeps one apart, and the guide names this use.
 - [On the server, a library that runs a keyword by its short name with `BuiltIn.run_keyword()` may now find it in two libraries, and Robot Framework refuses an ambiguous name] → As locally. `rpc_session` helps here, too.
 - [A server in another language may expect one import per connection] → The protocol now says otherwise, and the example servers give each import a token. `rpc_session` gives each import its own connection.
-- [A suite relied on two imports being apart] → The proposal and the commit message name the change; the project is in pre-alpha.
 
 ## Migration Plan
 

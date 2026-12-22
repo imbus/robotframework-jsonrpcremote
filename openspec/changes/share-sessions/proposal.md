@@ -15,8 +15,6 @@ Each import of `JsonRpcRemote` opens a connection of its own, although the proto
 - **Tests:** unit tests of the client against the fake server, one over the protocol against the server, and Robot tests of two libraries in one session.
 - **Docs:** the guides Several libraries on one server, Sessions and rpc_scope, Lost connections, Transports, and Values and types, the references JsonRpcRemote arguments and Protocol, the roadmap, and a new runnable example.
 
-**BREAKING** for suites that rely on two imports of one server being apart: they give one of them an `rpc_session`.
-
 Out of scope: finding another remote library of the session with `BuiltIn.get_library_instance()`, which would need the names of the client's imports on the server; the progress messages that the roadmap names in the same bullet.
 
 ## Capabilities
