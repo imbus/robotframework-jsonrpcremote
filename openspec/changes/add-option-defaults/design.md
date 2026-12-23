@@ -44,14 +44,16 @@ Libdoc then shows `None` for the options. The reference JsonRpcRemote arguments 
 
 ### 3. One converter per kind of option, which names the source of the value
 
-`_time_option`, `_scope_option` and a new `_truth_option` take the name that their errors show: that of the option for a value of the import, that of the environment variable for its text. `_truth_option` converts with Robot Framework's `TypeInfo` for `bool` and refuses what stays a text. It gives `False` for `none`, as the server does. It also converts a text that a library built on the client passes from Python, where `rpc_pickles="no"` counts as true today.
+`_time_option`, `_scope_option` and a new `_truth_option` take the name that their errors show: that of the option for a value of the import, that of the environment variable for its text. `_truth_option` converts with Robot Framework's `TypeInfo` for `bool` and refuses what stays a text. It gives `False` for `none`, as the server does. It also converts a text that a library built on the client passes from Python, where `rpc_pickles="no"` counts as true today, and takes a number as Python takes it, since Robot Framework passes `${0}` and `${1}` through unchanged.
+
+`None` in an import, also from the text `none`, counts as not given, as in many libraries: the option takes its variable or its default. In a variable, `none` turns `ROBOT_JSONRPC_PICKLES` and `ROBOT_JSONRPC_CLIENT_SCOPES` off, since the server reads the same variables so. A private marker for "not given" instead of `None` would keep `none` in an import as off, but Libdoc would show its type for six options; found by the review of the implementation.
 
 The check that the retry interval is greater than 0 with connect retry compares two options, which may come from different places, so its message goes on naming the option `rpc_connect_retry_interval`.
 
 ## Risks / Trade-offs
 
 - [A variable in the environment changes the behavior of suites that do not mention it] → That is its purpose. An error names the variable, and the reference lists all of them in one table.
-- [A suite that sets a variable with `Set Environment Variable` changes only imports that run later] → The reference says that the client reads the environment when Robot Framework imports the library.
+- [A suite that sets a variable with `Set Environment Variable` changes nothing for an import that Robot Framework made before with the same arguments, also in another suite, since it keeps that import for the run] → The reference says so, and that the variables are set before the run.
 
 ## Migration Plan
 

@@ -32,6 +32,10 @@ welcome as
   [Failures of remote keywords](/robotframework-jsonrpcremote/guides/failures/).
 - Starts a session per test, per suite or for the whole run; see
   [Sessions and rpc_scope](/robotframework-jsonrpcremote/guides/sessions/).
+- Takes the defaults of its options from environment variables, so that the
+  options of all imports are set in one place, such as the `[env]` table of a
+  `robot.toml`; see
+  [Defaults for all imports](/robotframework-jsonrpcremote/reference/library/#defaults-for-all-imports).
 - Detects lost connections, waits for a server that is not reachable yet, and
   reconnects with a check of the library definition; see
   [Lost connections and connect retry](/robotframework-jsonrpcremote/guides/lost-connections/).

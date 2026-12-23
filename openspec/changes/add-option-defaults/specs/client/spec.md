@@ -4,7 +4,7 @@
 
 ### Requirement: The environment sets the defaults of the client options
 
-An option that an import does not give SHALL take the value of its environment variable, if that is set, instead of the built-in default. The variable of an option SHALL be its name in upper case with `ROBOT_JSONRPC_` in place of `rpc_`, for `rpc_timeout`, `rpc_scope`, `rpc_connect_retry_timeout`, `rpc_connect_retry_interval`, `rpc_pickles` and `rpc_client_scopes`. Its text SHALL be read as the same text in an import.
+An option that an import does not give SHALL take the value of its environment variable, if that is set, instead of the built-in default. The variable of an option SHALL be its name in upper case with `ROBOT_JSONRPC_` in place of `rpc_`, for `rpc_timeout`, `rpc_scope`, `rpc_connect_retry_timeout`, `rpc_connect_retry_interval`, `rpc_pickles` and `rpc_client_scopes`. Its text SHALL be read as the same text in an import, except that `none` SHALL turn a truth value off, as on the server.
 
 #### Scenario: Connect retry for all imports
 
@@ -29,12 +29,23 @@ An option that an import does not give SHALL take the value of its environment v
 
 ### Requirement: An option in the import takes precedence over the environment
 
-A value that an import gives for an option SHALL apply to that import whatever the environment variable of the option holds, also when that is invalid.
+A value that an import gives for an option SHALL apply to that import whatever the environment variable of the option holds, also when that is invalid. `None` in an import, also from the text `none`, SHALL count as not given.
 
 #### Scenario: One import differs
 
 - **WHEN** `ROBOT_JSONRPC_SCOPE` is `TEST`, and a suite imports the library once without `rpc_scope` and once with `rpc_scope=SUITE`
 - **THEN** the first import has a session for each test, and the second one for the suite
+
+#### Scenario: None in the import
+
+- **WHEN** `ROBOT_JSONRPC_PICKLES` is `no`, and a suite imports the library with `rpc_pickles=none`
+- **THEN** the client reads and sends no pickles
+
+#### Scenario: A number in the import
+
+- **WHEN** a suite imports the library with `rpc_pickles=${0}`
+- **THEN** the client reads and sends no pickles
+- **AND** with `rpc_pickles=${1}`, it does
 
 #### Scenario: The environment is invalid
 

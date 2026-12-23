@@ -46,7 +46,10 @@ connection. See [Sessions and rpc_scope](/robotframework-jsonrpcremote/guides/se
 
 Connect retry lets the client wait for a server that is not reachable yet, for
 example while its container starts or restarts. It is off by default; enable it
-with `rpc_connect_retry_timeout`:
+with `rpc_connect_retry_timeout`, or for all imports of a run with the
+environment variable `ROBOT_JSONRPC_CONNECT_RETRY_TIMEOUT`, as
+[Defaults for all imports](/robotframework-jsonrpcremote/reference/library/#defaults-for-all-imports)
+describes:
 
 ```text
 *** Settings ***

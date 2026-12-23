@@ -20,12 +20,12 @@ Library    JsonRpcRemote    uri    library_name    *library_args
 | `uri`                        | `tcp://127.0.0.1:8271` | Where the server is, or how to start it: `pipe:command` starts the server with a pipe of its own, `pipe://name` connects to a server that listens on a pipe, `tcp://host:port` to one that listens on a TCP port, and `stdio:command` starts a server that speaks over its stdin and stdout; see [Transports](/robotframework-jsonrpcremote/guides/transports/). For `pipe:` and `stdio:`, the command can also be a list whose first element is the scheme; see [The command as a list](/robotframework-jsonrpcremote/guides/transports/#the-command-as-a-list). |
 | `library_name`               | none                   | The remote library to import. Without it, the server imports the first library of its command line. |
 | `*library_args`              | none                   | Positional arguments of the remote library. |
-| `rpc_timeout`                | `10.0`                 | How long to wait for the connection and the start of a session, and for the end of a session, in seconds or as a time string such as `15s`. Keyword calls are not limited. |
-| `rpc_scope`                  | `SUITE`                | What a session belongs to, and ends with: each test (`TEST`), each suite (`SUITE`) or the run (`GLOBAL`); see [Sessions and rpc_scope](/robotframework-jsonrpcremote/guides/sessions/). |
-| `rpc_connect_retry_timeout`  | `0`                    | How long to keep trying to connect while the server is not reachable, in seconds or as a time string such as `1 minute`. `0` turns connect retry off; see [Lost connections and connect retry](/robotframework-jsonrpcremote/guides/lost-connections/). |
-| `rpc_connect_retry_interval` | `1.0`                  | How long to wait between two attempts to connect, in seconds or as a time string. It must be greater than 0 when connect retry is on. |
-| `rpc_pickles`                | `True`                 | Whether the client reads and sends pickles, which carry Python objects that JSON cannot hold between Python peers. With `False`, it states no pickle protocol: an argument that needs a pickle fails the call, and a returned object without a form stays on the server as a [remote object](#remote-objects); see [Values](/robotframework-jsonrpcremote/reference/protocol/#values). |
-| `rpc_client_scopes`          | `True`                 | Whether the client reports the start and the end of each suite, test and user keyword to a server that offers to follow them, so that variable scopes and library listeners on the server follow the run; see [Scopes on the server](/robotframework-jsonrpcremote/guides/sessions/#scopes-on-the-server). With `False`, it reports none, and every keyword of the session runs in the same scopes on the server. |
+| `rpc_timeout`                | `10.0`, or `ROBOT_JSONRPC_TIMEOUT` | How long to wait for the connection and the start of a session, and for the end of a session, in seconds or as a time string such as `15s`. Keyword calls are not limited. |
+| `rpc_scope`                  | `SUITE`, or `ROBOT_JSONRPC_SCOPE` | What a session belongs to, and ends with: each test (`TEST`), each suite (`SUITE`) or the run (`GLOBAL`); see [Sessions and rpc_scope](/robotframework-jsonrpcremote/guides/sessions/). |
+| `rpc_connect_retry_timeout`  | `0`, or `ROBOT_JSONRPC_CONNECT_RETRY_TIMEOUT` | How long to keep trying to connect while the server is not reachable, in seconds or as a time string such as `1 minute`. `0` turns connect retry off; see [Lost connections and connect retry](/robotframework-jsonrpcremote/guides/lost-connections/). |
+| `rpc_connect_retry_interval` | `1.0`, or `ROBOT_JSONRPC_CONNECT_RETRY_INTERVAL` | How long to wait between two attempts to connect, in seconds or as a time string. It must be greater than 0 when connect retry is on. |
+| `rpc_pickles`                | `True`, or `ROBOT_JSONRPC_PICKLES` | Whether the client reads and sends pickles, which carry Python objects that JSON cannot hold between Python peers. With `False`, it states no pickle protocol: an argument that needs a pickle fails the call, and a returned object without a form stays on the server as a [remote object](#remote-objects); see [Values](/robotframework-jsonrpcremote/reference/protocol/#values). |
+| `rpc_client_scopes`          | `True`, or `ROBOT_JSONRPC_CLIENT_SCOPES` | Whether the client reports the start and the end of each suite, test and user keyword to a server that offers to follow them, so that variable scopes and library listeners on the server follow the run; see [Scopes on the server](/robotframework-jsonrpcremote/guides/sessions/#scopes-on-the-server). With `False`, it reports none, and every keyword of the session runs in the same scopes on the server. |
 | `**library_kw_args`          | none                   | Named arguments of the remote library. |
 
 ## Arguments of the remote library
@@ -201,3 +201,48 @@ Library    JsonRpcRemote    tcp://127.0.0.1:8271    MyLibrary
 
 A value that is neither a number of seconds nor a time string, or that is
 negative, makes the library import fail with an error that names the option.
+
+## Defaults for all imports
+
+An option that an import does not give takes its value from an environment
+variable, if that is set, and otherwise its default from the table above. The
+variable of an option is its name in upper case, with `ROBOT_JSONRPC_` in place
+of `rpc_`:
+
+| Option                       | Environment variable                   |
+| ---------------------------- | -------------------------------------- |
+| `rpc_timeout`                | `ROBOT_JSONRPC_TIMEOUT`                |
+| `rpc_scope`                  | `ROBOT_JSONRPC_SCOPE`                  |
+| `rpc_connect_retry_timeout`  | `ROBOT_JSONRPC_CONNECT_RETRY_TIMEOUT`  |
+| `rpc_connect_retry_interval` | `ROBOT_JSONRPC_CONNECT_RETRY_INTERVAL` |
+| `rpc_pickles`                | `ROBOT_JSONRPC_PICKLES`                |
+| `rpc_client_scopes`          | `ROBOT_JSONRPC_CLIENT_SCOPES`          |
+
+So the options of all imports of a run are set in one place, without changing
+the suites. A project sets them once, with RobotCode in the `[env]` table of its
+`robot.toml`, or in the job that runs the suites:
+
+```toml
+[env]
+ROBOT_JSONRPC_CONNECT_RETRY_TIMEOUT = "1 minute"
+ROBOT_JSONRPC_SCOPE = "TEST"
+```
+
+- A value in the import goes first, so one import can still differ. `none` or
+  `${None}` in an import gives the option no value, so its variable or its
+  default applies.
+- A variable holds the same text as the option in an import, such as
+  `1 minute` or `test`. `ROBOT_JSONRPC_PICKLES` and
+  `ROBOT_JSONRPC_CLIENT_SCOPES` take `true`, `yes`, `on` or `1`, and `false`,
+  `no`, `off`, `0`, `none` or an empty value, ignoring case, as Robot Framework
+  reads them.
+- A value that the option does not take makes the library import fail before
+  the client connects, with an error that names the variable, such as
+  `Invalid value for ROBOT_JSONRPC_TIMEOUT: Invalid time string 'soon'.`
+- The client reads the variables when Robot Framework first imports the library
+  with these arguments. Robot Framework keeps that import for the run, so a later
+  import with the same arguments, also in another suite, uses the same options.
+  Set the variables before the run, as in `[env]` or in the job that runs the
+  suites, and not with `Set Environment Variable` in a suite.
+- The server reads `ROBOT_JSONRPC_PICKLES` and `ROBOT_JSONRPC_CLIENT_SCOPES`,
+  too; see its [environment variables](/robotframework-jsonrpcremote/reference/server/#environment-variables).

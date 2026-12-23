@@ -5,6 +5,7 @@ import contextlib
 import functools
 import inspect
 import logging
+import os
 import pickle
 import shlex
 import sys
@@ -92,6 +93,7 @@ from robot_jsonrpcremote_protocol import (
 from .__version__ import __version__
 
 _T = TypeVar("_T")
+_V = TypeVar("_V")
 
 # Standard logging: the session's worker thread runs outside Robot Framework's logging.
 _logger = logging.getLogger(__name__)
@@ -1552,13 +1554,35 @@ class SessionScope(Enum):
     GLOBAL = "GLOBAL"
 
 
-def _scope_option(value: SessionScope | str) -> SessionScope:
-    """Convert ``rpc_scope`` the way Robot Framework converts an argument to ``SessionScope``.
+def _scope_option(name: str, value: SessionScope | str) -> SessionScope:
+    """Convert ``rpc_scope`` the way Robot Framework converts an argument to ``SessionScope``; errors name ``name``.
 
     Robot Framework passes a string through for the hint ``SessionScope | str``, and a library
     built on the client may pass one from Python, so the client converts it itself.
     """
-    return cast(SessionScope, TypeInfo.from_type_hint(SessionScope).convert(value, name="rpc_scope"))
+    return cast(SessionScope, TypeInfo.from_type_hint(SessionScope).convert(value, name=name))
+
+
+def _truth_option(name: str, value: bool | str) -> bool:
+    """Convert a truth value as Robot Framework converts an argument to ``bool``; errors name ``name``.
+
+    Robot Framework leaves a text that is no truth value as it is, and a number, such as ``${0}``, which counts as
+    Python counts it. It gives ``None`` for the text ``none``, which turns the option off, as on the server.
+    """
+    converted = TypeInfo.from_type_hint(bool).convert(value, name=name)
+    if converted is not None and not isinstance(converted, (bool, int, float)):
+        raise ValueError(f"Invalid value for {name}: {value!r} is no truth value.")
+    return bool(converted)
+
+
+def _option(name: str, value: _V | str | None, default: _V, convert: Callable[[str, _V | str], _T]) -> _T:
+    """The option ``name`` of an import: its value in the import, the text of its environment variable, or
+    ``default``; ``convert`` gets the name to show in an error with the value."""
+    if value is not None:
+        return convert(name, value)
+    variable = "ROBOT_JSONRPC_" + name.removeprefix("rpc_").upper()
+    text = os.environ.get(variable)
+    return convert(name, default) if text is None else convert(variable, text)
 
 
 @dataclass
@@ -1600,12 +1624,13 @@ class JsonRpcRemote:
         uri: list[str] | str = "tcp://127.0.0.1:8271",
         library_name: str | None = None,
         *library_args: Any,
-        rpc_timeout: float | str = 10.0,
-        rpc_scope: SessionScope | str = SessionScope.SUITE,
-        rpc_connect_retry_timeout: float | str = 0,
-        rpc_connect_retry_interval: float | str = 1.0,
-        rpc_pickles: bool = True,
-        rpc_client_scopes: bool = True,
+        # The options are None where the import does not give them: they come from the environment or their defaults.
+        rpc_timeout: float | str | None = None,
+        rpc_scope: SessionScope | str | None = None,
+        rpc_connect_retry_timeout: float | str | None = None,
+        rpc_connect_retry_interval: float | str | None = None,
+        rpc_pickles: bool | None = None,
+        rpc_client_scopes: bool | None = None,
         **library_kw_args: Any,
     ) -> None:
         # First: __del__ runs even if the options below are rejected.
@@ -1616,14 +1641,14 @@ class JsonRpcRemote:
 
         # A list is the command of a pipe: or stdio: URI; from here on, the client works with its string form.
         self._uri = uri if isinstance(uri, str) else _uri_from_list(uri)
-        self._timeout = _time_option("rpc_timeout", rpc_timeout)
-        self._scope = _scope_option(rpc_scope)
-        self._retry_timeout = _time_option("rpc_connect_retry_timeout", rpc_connect_retry_timeout)
-        self._retry_interval = _time_option("rpc_connect_retry_interval", rpc_connect_retry_interval)
+        self._timeout = _option("rpc_timeout", rpc_timeout, 10.0, _time_option)
+        self._scope = _option("rpc_scope", rpc_scope, SessionScope.SUITE, _scope_option)
+        self._retry_timeout = _option("rpc_connect_retry_timeout", rpc_connect_retry_timeout, 0.0, _time_option)
+        self._retry_interval = _option("rpc_connect_retry_interval", rpc_connect_retry_interval, 1.0, _time_option)
         if self._retry_timeout > 0 and self._retry_interval <= 0:
             raise ValueError("Invalid value for rpc_connect_retry_interval: must be greater than 0 with connect retry.")
-        self._pickles = rpc_pickles
-        self._client_scopes = rpc_client_scopes
+        self._pickles = _option("rpc_pickles", rpc_pickles, True, _truth_option)
+        self._client_scopes = _option("rpc_client_scopes", rpc_client_scopes, True, _truth_option)
         # The user keywords that run, with the data of their calls, as far as the listener saw them start since the
         # import; outermost first.
         self._user_keywords: list[tuple[result.Keyword, running.Keyword]] = []

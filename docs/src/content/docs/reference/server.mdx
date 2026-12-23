@@ -56,6 +56,12 @@ as on the command line.
 | `ROBOT_JSONRPC_SESSION_PROCESSES` | `--session-processes` and `--no-session-processes`, with the truth values of `ROBOT_JSONRPC_PICKLES` |
 | `ROBOT_JSONRPC_CLIENT_SCOPES` | `--client-scopes` and `--no-client-scopes`, with the truth values of `ROBOT_JSONRPC_PICKLES` |
 
+The client reads `ROBOT_JSONRPC_PICKLES` and `ROBOT_JSONRPC_CLIENT_SCOPES`
+as well, as the defaults of `rpc_pickles` and `rpc_client_scopes`; see
+[Defaults for all imports](/robotframework-jsonrpcremote/reference/library/#defaults-for-all-imports).
+A server that the client starts with a `pipe:` or `stdio:` URI with a command
+inherits its environment, so there, such a variable sets both sides.
+
 ## Pipe modes
 
 A pipe connects processes on one machine: a named pipe on Windows, a Unix
